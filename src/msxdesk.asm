@@ -352,6 +352,8 @@ NOTESTSZ        equ     _ram-NoteState
                 var     CmdPrnWas, 1    ; the device a PRN pane had before P
                 var     CmdDeleteName, 13
                 var     CmdCacheB, 2    ; the pages, a heap block of the window's (lf-1949)
+                var     CmdCacheB1, 2   ; the second pane's in it
+                var     CmdCacheRows, 1 ; rows a pane the block holds
                 ; the window's layout from its size, set at the open, a
                 ; resize and a TILE (CmdLayout)
                 var     CmdRowsN, 1     ; file rows on a page
@@ -364,6 +366,7 @@ NOTESTSZ        equ     _ram-NoteState
                 var     CmdSizes, 1     ; the picker's sizes fit: column 26 inside it
 CMDSTSZ         equ     _ram-CmdState
                 var     CmdPane, 1
+                var     CmdCacheOld, 1  ; CmdCacheRows before a resize, 0 at the open
                 var     CmdCacheP, 2
                 var     CmdIndex, 1
                 var     CmdLeft, 1

@@ -3328,10 +3328,17 @@ as upstream does.
 The cache rules stay: the page is read again when its top moves,
 `CmdRowStale` checks the rows of a move, each pane has its own page, and
 the selection is an index. The pages moved out of the window's state
-into a heap block of the window's, freed with it by owner:
-`CMDROWSMAX`x15 bytes per pane (240), one pane in the picker and two in
-the Commander. Kept in the state, the larger pages would have been
-480 bytes of LDIR at every select and save of the window. A page of more
+into a heap block of the window's, freed with it by owner. The block
+holds the rows the window shows, 15 bytes a row per pane: one pane in
+the picker and two in the Commander, 180 bytes at 30x12 (as the state
+had) and 480 at 30x22. `CmdCacheFit` reallocates it at every resize and
+TILE, freeing first. If the larger block does not fit, the old size
+comes back and the page keeps that many rows, with the status and help
+rows still at the bottom. Sized for the highest window in every
+Commander, four Commanders no longer fitted the 3,051-byte heap beside
+a disk ROM (cmd-window-full on Roms_MSX1 + Roms_Disk). Kept in the
+state, the pages would have been copied at every select and save of
+the window. A page of more
 than six rows is not painted row by row when its top moves. The window
 is recomposed the next frame instead (`CmdDone`), because sixteen
 painted rows plus the read do not fit a 60 Hz frame.
@@ -3378,7 +3385,7 @@ for all of them):
 | fb-cmd-largest, fb-picker-largest | (fixed size) | 12.3 ms: the compose of 30x22; the blit frame after it is 11.5 ms without the desktop |
 | fb-cmd-shrink | (fixed size) | 9.7 ms |
 | fb-picker-shrink | (fixed size) | 10.0 ms |
-| fb-picker-largest-open | (fixed size) | 14.9 ms |
+| fb-picker-largest-open | (fixed size) | 15.1 ms |
 | fb-click-stale | 15.0 ms | 14.9 ms |
 | fb-click-gone | 14.1 ms | 14.0 ms |
 | fb-click-row | 9.0 ms | 9.1 ms |
@@ -3401,14 +3408,15 @@ help row 28 cells, past the buffer's end. The second pane stays out of
 view there.
 
 Budget, base 18edc69 → this change (the last byte before `NsanTab`'s $FF
-pad): normal ROM **29,084 → 29,525 bytes (+441)**, TEST **30,938 →
-31,379 (+441)**. Static RAM ($C000-$F37F) **4,014 → 3,848 (-166)**:
-the state (`CMDSTSZ`) goes from 204 to 34 bytes. The two 90-byte pages
-leave it and the page pointer (2) and the layout (8) come in;
-`RszWasXY`/`RszWasWH` add 4 outside the state. The heap grows by the
-same 166 bytes, **8,274 → 8,440 / 2,889 → 3,055** with a disk ROM. Each
-open Commander takes **+314** heap bytes (its 480-byte page block plus a
-4-byte header, less 170 bytes of state) and each picker **+74**
-(240 + 4 - 170). The window buffer of a grown Commander is W×H as for
+pad): normal ROM **29,084 → 29,610 bytes (+526)**, TEST **30,938 →
+31,464 (+526)**. Static RAM ($C000-$F37F) **4,014 → 3,852 (-162)**:
+the state (`CMDSTSZ`) goes from 204 to 37 bytes. The two 90-byte pages
+leave it, and the two page pointers (4), the block's rows (1) and the
+layout (8) come in. `RszWasXY`/`RszWasWH` (4) and `CmdCacheOld` (1)
+are outside the state. The heap grows by the same 162 bytes, **8,274 →
+8,436 / 2,889 → 3,051** with a disk ROM. Per open window, the page
+block plus its 4-byte header less the 167 bytes of state: a Commander
+at 30x12 **+17** heap bytes (180 + 4 - 167), at 30x22 **+317**; a picker
+at 30x12 **-73**, at 30x22 **+77**. The window buffer of a grown Commander is W×H as for
 every window: 660 bytes at 30x22.
 

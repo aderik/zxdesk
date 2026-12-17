@@ -7,7 +7,6 @@ CMDMINH         equ     6               ; the picker's file row, status and [OPE
 CMDROWS         equ     6               ; the page at 30x12; painted row by row
 CMDROWSMAX      equ     16              ; the page of a window of 22 rows
 CMDENT          equ     15              ; name[13], size[2]
-CMDCACHE        equ     CMDROWSMAX*CMDENT
 
 ; The rows follow the window's height (lf-1949, after upstream c01d4b1):
 ; the header on row 1, the page from row 2, the status under it and
@@ -23,25 +22,22 @@ CMDCACHE        equ     CMDROWSMAX*CMDENT
 ; composed and blitted in one frame it measured 30.4 ms at 60 Hz.
 ; The pages live in a heap block of the window's, freed with it by
 ; owner: one pane's in the picker, two in the Commander, each of the
-; rows the highest window has. In the state they were copied at every
-; select and save of the window, 480 bytes of LDIR.
+; rows the window shows (CmdCacheFit), 180 bytes at 30x12 as the state
+; had, 480 at 30x22. In the state they were copied at every select and
+; save of the window; at the highest window's size for every window,
+; four Commanders no longer fitted the heap beside a disk ROM.
 CommanderOpen:
                 ld      a,APP_CMD
                 call    WndOpen
                 ret     c
 CmdOpened:
-                ld      bc,CMDCACHE
-                ld      a,(CmdBrowse)
-                or      a
-                jr      nz,CopCache
-                ld      bc,2*CMDCACHE
-CopCache:
-                ld      a,(WndCur)
-                add     a,HEAPOWN_WIN
-                call    HeapAlloc
-                jr      c,CopNoCache
-                ld      (CmdCacheB),hl
+                xor     a
+                ld      (CmdCacheOld),a         ; no block yet
+                ld      a,CMDROWSMAX
+                ld      (CmdCacheRows),a
                 call    CmdLayout
+                call    CmdCacheFit
+                jr      c,CopNoCache
                 call    CmdRefresh
                 ld      a,4
                 ld      (RepaintDue),a
@@ -98,8 +94,7 @@ CmdCacheAt:
                 ld      a,(CmdPane)
                 or      a
                 ret     z
-                ld      de,CMDCACHE
-                add     hl,de
+                ld      hl,(CmdCacheB1)
                 ret
 
 ; The live window's layout from its size, into its state: kept there,
@@ -184,9 +179,12 @@ ClyStatus:
                 jr      nc,ClyLow
                 ld      a,3                     ; one file row at the least
 ClyLow:
-                cp      2+CMDROWSMAX+1
+                ld      b,a                     ; no more rows than the block has
+                ld      a,(CmdCacheRows)
+                add     a,2
+                cp      b
                 jr      c,ClyHigh
-                ld      a,2+CMDROWSMAX
+                ld      a,b
 ClyHigh:
                 ld      (CmdStatRow),a
                 sub     2
@@ -220,7 +218,12 @@ CmdTopFix:
 ; each pane's top from its selection, the pages read again from there.
 ; The window is composed after it, as every resized window is.
 CmdResized:
+                ld      a,(CmdCacheRows)
+                ld      (CmdCacheOld),a
+                ld      a,CMDROWSMAX
+                ld      (CmdCacheRows),a
                 call    CmdLayout
+                call    CmdCacheFit
                 xor     a
                 ld      (CmdPane),a
                 call    CmdTopFix
@@ -228,6 +231,61 @@ CmdResized:
                 ld      (CmdPane),a
                 call    CmdTopFix
                 jp      CmdRefresh
+; The page block for CmdRowsN rows a pane, the old one freed first. When
+; it does not fit, the old size comes back (free before allocate: it
+; fits again) and the layout is made again with the page at that size,
+; the status and help rows where the height puts them. Carry only when
+; there was no old block: the open's.
+CmdCacheFit:
+                ld      hl,(CmdCacheB)
+                call    HeapFree
+                ld      a,(CmdRowsN)
+                call    CmdCacheAlloc
+                ret     nc
+                ld      a,(CmdCacheOld)
+                or      a
+                scf
+                ret     z
+                call    CmdCacheAlloc
+                call    CmdLayout
+                or      a
+                ret
+; A = rows a pane: the block allocated, CmdCacheB and CmdCacheB1 on its
+; panes and CmdCacheRows set; carry and no block when it did not fit.
+CmdCacheAlloc:
+                ld      (CmdCacheRows),a
+                ld      l,a
+                ld      h,0
+                ld      d,h
+                ld      e,l
+                add     hl,hl
+                add     hl,hl
+                add     hl,hl
+                add     hl,hl
+                or      a
+                sbc     hl,de                   ; CMDENT = 15 bytes a row
+                push    hl
+                ld      a,(CmdBrowse)
+                or      a
+                jr      nz,CcaOne
+                add     hl,hl                   ; two panes
+CcaOne:
+                ld      b,h
+                ld      c,l
+                ld      a,(WndCur)
+                add     a,HEAPOWN_WIN
+                call    HeapAlloc
+                pop     de
+                jr      c,CcaNone
+                ld      (CmdCacheB),hl
+                add     hl,de
+                ld      (CmdCacheB1),hl
+                ret
+CcaNone:
+                ld      hl,0
+                ld      (CmdCacheB),hl
+                scf
+                ret
 
 CmdRefresh:
                 call    StIdent
