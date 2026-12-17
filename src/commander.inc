@@ -1,11 +1,19 @@
 ; Two device panes, adapted from ZX Desk's commander (MIT, Damian Cooper).
 ; Cached pages keep disk I/O out of APP_DRAW. State belongs to the window;
 ; transfer scratch is shared because events run sequentially.
-CMDW            equ     30
+CMDW            equ     30              ; also the least width: two panes of 13
 CMDH            equ     12
-CMDROWS         equ     6
+CMDMINH         equ     6               ; the picker's file row, status and [OPEN]
+CMDROWS         equ     6               ; the page at 30x12; painted row by row
+CMDROWSMAX      equ     16              ; the page of a window of 22 rows
 CMDENT          equ     15              ; name[13], size[2]
-CMDCACHE        equ     CMDROWS*CMDENT
+CMDCACHE        equ     CMDROWSMAX*CMDENT
+
+; The rows follow the window's height (lf-1949, after upstream c01d4b1):
+; the header on row 1, the page from row 2, the status under it and
+; the help rows at the bottom, [OPEN] on the picker's last. A window
+; lower than 12 loses its help rows first, the [OPEN] row last: down to
+; 12 the page keeps its six rows, below that it shrinks to one.
 
 ; The pages are read once the window is open and the mode known, so
 ; the picker reads one pane. The window is composed next frame and
@@ -13,15 +21,37 @@ CMDCACHE        equ     CMDROWS*CMDENT
 ; the menu's close and the open, the next the flush of the menu's
 ; rows and the compose, the third the blits (lf-1590). Opened,
 ; composed and blitted in one frame it measured 30.4 ms at 60 Hz.
+; The pages live in a heap block of the window's, freed with it by
+; owner: one pane's in the picker, two in the Commander, each of the
+; rows the highest window has. In the state they were copied at every
+; select and save of the window, 480 bytes of LDIR.
 CommanderOpen:
                 ld      a,APP_CMD
                 call    WndOpen
                 ret     c
 CmdOpened:
+                ld      bc,CMDCACHE
+                ld      a,(CmdBrowse)
+                or      a
+                jr      nz,CopCache
+                ld      bc,2*CMDCACHE
+CopCache:
+                ld      a,(WndCur)
+                add     a,HEAPOWN_WIN
+                call    HeapAlloc
+                jr      c,CopNoCache
+                ld      (CmdCacheB),hl
+                call    CmdLayout
                 call    CmdRefresh
                 ld      a,4
                 ld      (RepaintDue),a
                 or      a
+                ret
+CopNoCache:
+                ld      a,1                     ; no room: the window goes again
+                ld      (WndForce),a
+                call    WndClose
+                scf
                 ret
 ; FILE > OPEN uses the active backend in one pane. VIEW retains transfers.
 CmdBrowseOpen:
@@ -31,12 +61,12 @@ CmdBrowseOpen:
                 ld      a,1
                 ld      (CmdBrowse),a
                 jr      CmdOpened
-; The caches are not cleared here: CmdRefresh writes every entry of
-; the panes it reads, and the picker never reads its second pane.
+; The caches are not cleared: CmdRefresh writes every entry of the
+; panes it reads, and the picker never reads its second pane.
 CmdInit:
                 ld      hl,CmdState
                 ld      de,CmdState+1
-                ld      bc,CmdCache0-CmdState-1
+                ld      bc,CMDSTSZ-1
                 ld      (hl),0
                 ldir
                 call    StIdent
@@ -64,12 +94,140 @@ CmdTopAt:
                 ld      hl,CmdTop0
                 jp      CmdField
 CmdCacheAt:
-                ld      hl,CmdCache0
+                ld      hl,(CmdCacheB)
                 ld      a,(CmdPane)
                 or      a
                 ret     z
-                ld      hl,CmdCache1
+                ld      de,CMDCACHE
+                add     hl,de
                 ret
+
+; The live window's layout from its size, into its state: kept there,
+; it costs the routes of a key nothing (worked out at every key and
+; click it was 0.12 ms, and the clipped blank 36 us a row: the stale
+; row click went from 15.0 to 15.4 ms at 60 Hz). CmdRowsN, CmdStatRow
+; and the two help rows, 0 for one that does not fit: I = WinH-2 is
+; the last row inside the frame, the second help row (the picker's
+; [OPEN]) on it from I = 9 (in the picker always), the first above it
+; from I = 10, the status above those, the page from row 2 to the
+; status. Then the widths the blanks may take: a Commander TILE makes
+; 16 wide has its second pane past the right edge, and WinBlank does
+; not clip.
+CmdLayout:
+                ld      a,(WinW)
+                sub     2                       ; the cells inside the frame
+                ld      b,a
+                cp      CMDW-2
+                jr      c,ClyLine
+                ld      a,CMDW-2
+ClyLine:
+                ld      (CmdLineW),a
+                ld      a,b
+                cp      13
+                jr      c,ClyPane0
+                ld      a,13
+ClyPane0:
+                ld      (CmdPaneW0),a
+                ld      a,b
+                sub     15                      ; from column 16 to the edge
+                jr      nc,ClyPane1
+                xor     a
+ClyPane1:
+                cp      13
+                jr      c,ClyPane1Set
+                ld      a,13
+ClyPane1Set:
+                ld      (CmdPaneW1),a
+                ld      a,(CmdBrowse)
+                or      a
+                jr      z,ClySizes
+                ld      a,b
+                cp      26
+                ld      a,0
+                jr      c,ClySizes              ; columns 22 to 26 past the edge
+                inc     a
+ClySizes:
+                ld      (CmdSizes),a
+                ld      a,(WinH)
+                sub     2
+                ld      c,a                     ; C = I
+                ld      b,0
+                cp      10
+                jr      c,ClyHelp1
+                dec     a
+                ld      b,a
+ClyHelp1:
+                ld      a,b
+                ld      (CmdHelp1Row),a
+                ld      d,c
+                ld      a,(CmdBrowse)
+                or      a
+                jr      nz,ClyHelp2
+                ld      a,c
+                cp      9
+                jr      nc,ClyHelp2
+                ld      d,0
+ClyHelp2:
+                ld      a,d
+                ld      (CmdHelp2Row),a
+                ld      a,b                     ; the status: over the help
+                or      a
+                jr      nz,ClyStatus
+                ld      a,d
+                or      a
+                jr      nz,ClyStatus
+                ld      a,c                     ; or on the last row
+                inc     a
+ClyStatus:
+                dec     a
+                cp      3
+                jr      nc,ClyLow
+                ld      a,3                     ; one file row at the least
+ClyLow:
+                cp      2+CMDROWSMAX+1
+                jr      c,ClyHigh
+                ld      a,2+CMDROWSMAX
+ClyHigh:
+                ld      (CmdStatRow),a
+                sub     2
+                ld      (CmdRowsN),a
+                ret
+; A = a selection: the top of its page, upstream's CmdTop. The page
+; starts at the first file until the selection is past its rows, then
+; where it puts the selection on the last row: the page is a function
+; of the selection and the height, so after any resize the selection
+; is on a row of it.
+CmdTopFor:
+                ld      hl,CmdRowsN
+                sub     (hl)
+                jr      c,CtfFirst
+                inc     a                       ; selection - rows + 1
+                ret
+CtfFirst:
+                xor     a
+                ret
+; The live pane's top from its selection.
+CmdTopFix:
+                call    CmdSelAt
+                ld      a,(hl)
+                call    CmdTopFor
+                push    af
+                call    CmdTopAt
+                pop     af
+                ld      (hl),a
+                ret
+; A resize or a TILE (RszEnd, WndTile): the rows of the new height,
+; each pane's top from its selection, the pages read again from there.
+; The window is composed after it, as every resized window is.
+CmdResized:
+                call    CmdLayout
+                xor     a
+                ld      (CmdPane),a
+                call    CmdTopFix
+                ld      a,1
+                ld      (CmdPane),a
+                call    CmdTopFix
+                jp      CmdRefresh
 
 CmdRefresh:
                 call    StIdent
@@ -97,7 +255,7 @@ CmdReadPane:
                 call    CmdTopAt
                 ld      a,(hl)
                 ld      (CmdIndex),a
-                ld      a,CMDROWS
+                ld      a,(CmdRowsN)
                 ld      (CmdLeft),a
 CrpLoop:
                 ld      a,(CmdIndex)
@@ -157,10 +315,18 @@ CmdDraw:
                 xor     a
                 ld      (PrintInv),a
                 ld      hl,TxtCmdHelp1
-                ld      bc,$0901
-                call    WinPrint
+                call    CmdHelp1
                 call    CmdDrawHelp2
                 jr      CdStatus
+; HL = a text: on the first help row, when the window has it.
+CmdHelp1:
+                ld      a,(CmdHelp1Row)
+CdHelpRow:
+                or      a
+                ret     z
+                ld      b,a
+                ld      c,1
+                jp      WinPrint
 ; The help's second row: the active pane's keys. A tape pane has no
 ; file to open, copy or delete: its keys import (lf-1575). TAB paints
 ; this row again (CmdPaneSet).
@@ -175,17 +341,15 @@ CmdDrawHelp2:
                 jr      z,CdHelp2
                 ld      hl,TxtCmdHelp2
 CdHelp2:
-                ld      bc,$0A01
-                jp      WinPrint
+                ld      a,(CmdHelp2Row)
+                jr      CdHelpRow
 CdBrowseHelp:
                 xor     a
                 ld      (PrintInv),a
                 ld      hl,TxtBrowseHelp
-                ld      bc,$0901
-                call    WinPrint
+                call    CmdHelp1
                 ld      hl,TxtBrowseHelp2
-                ld      bc,$0A01
-                call    WinPrint
+                call    CdHelp2
 CdStatus:
                 ld      a,(CmdStatus)
                 add     a,a
@@ -197,7 +361,9 @@ CdStatus:
                 inc     hl
                 ld      d,(hl)
                 ex      de,hl
-                ld      bc,$0801
+                ld      a,(CmdStatRow)
+                ld      b,a
+                ld      c,1
                 jp      WinPrint
 CmdDrawPane:
                 call    CmdUseCol
@@ -219,9 +385,9 @@ CdpRow:
                 inc     (hl)
                 ld      hl,CmdRow
                 inc     (hl)
-                ld      a,(hl)
-                cp      2+CMDROWS
-                jr      c,CdpRow
+                ld      a,(CmdStatRow)
+                cp      (hl)
+                jr      nz,CdpRow
                 ret
 ; The live pane's header, its device's name, inverted when it is the
 ; active pane; CmdUseCol done.
@@ -268,10 +434,11 @@ CmdPaintPaneSel:
                 call    CmdTopAt
                 pop     af
                 sub     (hl)
-                cp      CMDROWS
+                ld      hl,CmdRowsN
+                cp      (hl)
                 ret     nc                      ; off the page: no row of it
                 jp      CmdPaintPageRow
-; A = a row of the page, 0 to CMDROWS-1: CmdRow, CmdIndex and
+; A = a row of the page, 0 to CmdRowsN-1: CmdRow, CmdIndex and
 ; CmdCacheP on it, for the live pane.
 CmdRowAt:
                 ld      b,a
@@ -368,7 +535,7 @@ CprText:
                 ld      a,(CmdRow)
                 ld      b,a
                 call    WinPrint
-                ld      a,(CmdBrowse)
+                ld      a,(CmdSizes)            ; the picker, wide enough
                 or      a
                 ret     z
                 jp      CmdDrawSize
@@ -378,6 +545,7 @@ CmdPaintPageRow:
                 push    af
                 call    CmdUseCol
                 pop     af
+CmdPaintPaneRow:                                ; CmdUseCol done
                 call    CmdRowAt
                 call    CmdBlankRow
                 call    CmdPaintRow
@@ -398,10 +566,16 @@ CmdBlankRow:
                 ld      c,a
                 ld      a,(CmdBrowse)
                 or      a
-                ld      a,13
+                ld      a,(CmdLineW)
+                jr      nz,CbrGo
+                ld      a,(CmdPane)
+                or      a
+                ld      a,(CmdPaneW0)
                 jr      z,CbrGo
-                ld      a,CMDW-2
+                ld      a,(CmdPaneW1)
 CbrGo:
+                or      a
+                ret     z                       ; the pane is past the edge
                 jp      WinBlank
 ; Five decimal digits, including zero, from the StDir cached length,
 ; straight into the buffer at column 22 of CmdRow, on the name's bank.
@@ -502,10 +676,12 @@ CmdPress:
                 srl     a
                 ld      hl,WinY
                 sub     (hl)
-                cp      10
-                jr      z,CprOpen
+                ld      hl,CmdHelp2Row
+                cp      (hl)
+                jp      z,CprOpen
                 sub     2
-                cp      CMDROWS
+                ld      hl,CmdRowsN
+                cp      (hl)
                 ret     nc
                 push    af
                 call    StIdent
@@ -528,9 +704,14 @@ CmdPress:
                 jr      z,CprRows               ; blank now: nothing to select
                 ld      a,(CmdIndex)
                 ld      (CmdSel0),a
+                call    CmdTopFor               ; its page another: that one
+                ld      hl,CmdTop0
+                cp      (hl)
+                jr      z,CprRows
+                ld      (hl),a
+                call    CmdReadPane
 CprRows:
-                call    CmdPaintRows            ; the page as it is now
-                jp      CmdPainted
+                jp      CmdPageRows             ; the page as it is now
 CprRow:
                 ld      hl,(CmdCacheP)
                 ld      a,(hl)
@@ -546,11 +727,18 @@ CprRow:
                 ld      b,(hl)
                 ld      (hl),a                  ; B = the selection left
                 push    bc
-                call    CmdTopAt
+                call    CmdTopFor
+                ld      hl,CmdTop0
                 pop     bc
+                cp      (hl)
+                jr      z,CprSame
+                ld      (hl),a                  ; on the last row now: that page
+                jp      CmdPaged
+CprSame:
                 ld      a,b
                 sub     (hl)
-                cp      CMDROWS
+                ld      hl,CmdRowsN
+                cp      (hl)
                 jp      nc,CprOn                ; off the page: no row of it
                 ld      b,a
                 jp      CmdPaintMove            ; B = the row left, C = the one taken
@@ -693,14 +881,31 @@ CmdPaneSet:
                 call    CmdPaintPaneSel
                 ld      a,1
                 call    CmdPaintPaneSel
+                ; The help row only when its text changes, a tape in one
+                ; pane alone: at 30x22 the row widened the blit to rows 1
+                ; to 20, 15.8 ms at 60 Hz (lf-1949).
+                ld      a,(CmdBk0)
+                cp      ST_TAPE
+                ld      a,(CmdBk1)
+                jr      z,CpsTape
+                cp      ST_TAPE
+                jp      nz,CmdPainted           ; no tape: the same help
+                jr      CpsHelp
+CpsTape:
+                cp      ST_TAPE
+                jp      z,CmdPainted            ; two tapes: the same help
+CpsHelp:
                 xor     a
                 ld      (PrintInv),a
-                ld      b,10
+                ld      a,(CmdHelp2Row)
+                or      a
+                jp      z,CmdPainted            ; no help row in this height
+                ld      b,a
                 ld      c,1
-                ld      a,CMDW-2
+                ld      a,(CmdLineW)
                 call    WinBlank
                 call    CmdDrawHelp2
-                ld      a,10
+                ld      a,(CmdHelp2Row)
                 call    CmdMarkRow
                 jp      CmdPainted
 ; A move of the selection paints the rows it changes into the window's
@@ -720,11 +925,13 @@ CmdUp:
                 ld      (hl),a
                 ld      c,a                     ; and the one it is on
                 push    bc
+                call    CmdTopFor
+                push    af
                 call    CmdTopAt
+                pop     af
                 pop     bc
-                ld      a,c
                 cp      (hl)
-                jp      nc,CmdMoved             ; still on the page
+                jp      z,CmdMoved              ; the same page
                 ld      (hl),a                  ; the page scrolls up a row
                 jr      CmdPaged
 CmdDown:
@@ -744,13 +951,15 @@ CmdDown:
                 ld      c,b
                 ld      b,a                     ; B = left, C = on
                 push    bc
-                call    CmdTopAt
-                pop     bc
                 ld      a,c
-                sub     (hl)
-                cp      CMDROWS
-                jr      c,CdnOnPage
-                inc     (hl)                    ; the page scrolls down a row
+                call    CmdTopFor
+                push    af
+                call    CmdTopAt
+                pop     af
+                pop     bc
+                cp      (hl)
+                jr      z,CdnOnPage
+                ld      (hl),a                  ; the page scrolls down a row
                 pop     hl
                 jr      CmdPaged
 ; Still on the page: the row it is on is checked against the name
@@ -768,20 +977,43 @@ CdnOnPage:
 ; The top moved: the cache described the page before it, so the pane
 ; is read again from its new top and all of its rows painted.
 CmdPaged:
-                call    CmdPaintPage
-                jr      CmdPainted
-; The live pane read again from its top into its cache and its six
-; rows painted and marked; CmdPaintRows the rows alone.
-CmdPaintPage:
                 call    CmdReadPane
+; The page as the cache has it, READY under it; CmdPageShow with A =
+; the status. Up to six rows, the page at 30x12, they are painted and
+; marked here, as before lf-1949. A page of more rows is the window
+; recomposed instead, the next frame's work (CmdDone): sixteen rows
+; painted, the status and their blit on top of the read were more
+; than a frame.
+CmdPageRows:
+                xor     a
+CmdPageShow:
+                ld      b,a
+                ld      a,(CmdRowsN)
+                cp      CMDROWS+1
+                ld      a,b
+                jr      nc,CpsWhole
+                push    af
+                call    CmdPaintRows
+                pop     af
+                ld      hl,CmdStatus
+                cp      (hl)
+                call    nz,CmdPaintStatus
+                jp      CmdStill
+CpsWhole:
+                ld      (CmdStatus),a
+                jp      CmdDone
+; The live pane's rows painted and marked, its column found once (23
+; us a row, lf-1949).
 CmdPaintRows:
+                call    CmdUseCol
                 xor     a
 CpgRow:
                 push    af
-                call    CmdPaintPageRow
+                call    CmdPaintPaneRow
                 pop     af
                 inc     a
-                cp      CMDROWS
+                ld      hl,CmdRowsN
+                cp      (hl)
                 jr      c,CpgRow
                 ret
 ; No file after the selection: nothing moves, unless a row no longer
@@ -799,7 +1031,8 @@ CdnEnd:
                 ld      c,a                     ; B = the proposed selection, C = the top
                 ld      a,b
                 sub     c
-                cp      CMDROWS
+                ld      hl,CmdRowsN
+                cp      (hl)
                 jr      nc,CdnSelf              ; past the page: no row cached
                 push    bc
                 call    CmdRowAt
@@ -879,12 +1112,13 @@ CmdPaintStatus:
                 ld      (CmdStatus),a
                 xor     a
                 ld      (PrintInv),a
-                ld      b,8
+                ld      a,(CmdStatRow)
+                ld      b,a
                 ld      c,1
-                ld      a,CMDW-2
+                ld      a,(CmdLineW)
                 call    WinBlank
                 call    CdStatus
-                ld      a,8
+                ld      a,(CmdStatRow)
                 jp      CmdMarkRow
 CmdReload:
                 xor     a
@@ -905,7 +1139,8 @@ CmdPicked:
                 call    CmdTopAt
                 pop     af
                 sub     (hl)
-                cp      CMDROWS
+                ld      hl,CmdRowsN
+                cp      (hl)
                 jr      nc,CpkMissing
                 push    af
                 call    CmdCacheAt
@@ -925,12 +1160,19 @@ CpkAt:
                 ld      bc,13
                 ldir
                 call    CmdUse
-                xor     a
+                ; The selection's own index first: names are unique on a
+                ; device, so where it still holds the name that is the
+                ; file. The walk from the first file found the fourth one
+                ; on RAM 1.1 ms later, in the frame of the load (lf-1949).
+                call    CmdSelAt
+                ld      a,(hl)
                 ld      (CmdIndex),a
+                ld      a,1
+                ld      (CmdLeft),a             ; 1: the first try
 CpkFind:
                 ld      a,(CmdIndex)
                 call    StDir
-                jr      c,CpkGone
+                jr      c,CpkEnd
                 push    de                      ; current size, not cached size
                 ld      de,CmdWork
                 ld      b,13
@@ -945,26 +1187,39 @@ CpkCompare:
                 djnz    CpkCompare
 CpkNext:
                 pop     de
+                ld      hl,CmdLeft
+                ld      a,(hl)
+                or      a
+                jr      nz,CpkWalk              ; not there: the walk
                 ld      hl,CmdIndex
                 inc     (hl)
                 jr      nz,CpkFind
 CpkMissing:
                 scf
                 ret
+CpkEnd:
+                ld      hl,CmdLeft
+                ld      a,(hl)
+                or      a
+                jr      z,CpkGone               ; the walk ended without it
+CpkWalk:
+                ld      (hl),0
+                xor     a
+                ld      (CmdIndex),a
+                jr      CpkFind
 ; The directory ended without the name the cache has on the selection's
 ; row: its file deleted from another window since the page was read
 ; (lf-1604). The key ends here with NO FILE SELECTED over a page read
 ; again, the selection on its blank row: the caller's return address
 ; goes (every caller is a CmdKey route that would say the same through
 ; CmdEmpty, with a recompose of the whole window and a frame dropped at
-; 60 Hz) and the six rows and the status row are painted and marked
+; 60 Hz) and the page's rows and the status row are painted and marked
 ; instead, the page route of a move.
 CpkGone:
                 pop     hl
-                call    CmdPaintPage
+                call    CmdReadPane
                 ld      a,6
-                call    CmdPaintStatus
-                jp      CmdStill
+                jp      CmdPageShow
 CpkFound:
                 pop     de
                 ld      (CmdSize),de

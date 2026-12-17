@@ -26,11 +26,6 @@ APP_SCROLLTO    equ     20      ; word: A = the unit to make first
 ; calendar's blank was measured at 1.6 ms of a 16 ms window open.
 APP_FLAGS       equ     22
 APPF_FULL       equ     $01
-; APPF_FIXED keeps a window at its home size: the Commander's page of
-; six rows and its [OPEN] row are laid out for 30 by 12, and a smaller
-; frame hid the selected row while ENTER, C and D still acted on it
-; (lf-1947). The grip of such a window does not start a resize.
-APPF_FIXED      equ     $02
 APPSIZE         equ     23
 
 APP_CAL         equ     0
@@ -76,7 +71,7 @@ AppCommander:   defw    CMDSTSZ, CmdState, CmdInit, CmdDraw
                 defw    CmdKey, TxtCmdTitle
                 defb    1, 3, CMDW, CMDH
                 defw    0, 0, 0
-                defb    APPF_FIXED
+                defb    0
 
 AppSettings:    defw    1, SetRow, SetInit, SetDraw
                 defw    SetKey, SetTitle

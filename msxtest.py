@@ -1120,22 +1120,47 @@ CMD_HELP1, CMD_HELP2 = b"TAB PANE P PRN B BANK R LIST", b"ENTER OPEN C COPY D DE
 CMD_HELP_TAPE, CMD_TAPE_HINT = b"I IMPORT NEXT A IMPORT ALL", b"I NEXT A ALL"
 
 
-def cmdwin(left, right, active=0, selection=0, status=b"READY", top=0, devs=None):
+def cmd_layout(h, browse=False):
+    """The Commander's rows in a window `h` high (lf-1949, CmdLayout):
+    (file rows, status row, first help row, second help row), 0 for a
+    help row that does not fit. The second is the picker's [OPEN] row
+    and always there; the help rows go first as the window gets lower."""
+    last = h - 2
+    help1 = last - 1 if last >= 10 else 0
+    help2 = last if browse or last >= 9 else 0
+    status = min(max((help1 or help2 or last + 1) - 1, 3), 18)
+    return status - 2, status, help1, help2
+
+
+def cmd_top(selection, rows):
+    """Upstream's CmdTop: the first file until the selection is past the
+    rows, then the selection on the last row."""
+    return max(0, selection - rows + 1)
+
+
+def cmdwin(left, right, active=0, selection=0, status=b"READY", top=None, devs=None, x=1, y=3, w=30, h=12,
+           other_top=0):
     """The two pane Commander as composed: device names over the panes
     (the boot backend and RAM unless said otherwise), the listings, the
-    status and the two help rows."""
+    status and the help rows that fit `h` (cmd_layout)."""
     devs = devs or (b"DISK" if EXT else b"RAM", b"RAM")
     help2 = CMD_HELP_TAPE if devs[active] == b"TAPE" else CMD_HELP2
-    lines = [(1, 1, devs[0], active == 0), (1, 16, devs[1], active == 1), (8, 1, status, False),
-             (9, 1, CMD_HELP1, False), (10, 1, help2, False)]
+    rows, status_row, help1_row, help2_row = cmd_layout(h)
+    lines = [(1, 1, devs[0], active == 0), (1, 16, devs[1], active == 1), (status_row, 1, status, False)]
+    if help1_row:
+        lines.append((help1_row, 1, CMD_HELP1, False))
+    if help2_row:
+        lines.append((help2_row, 1, help2, False))
+    if top is None:
+        top = cmd_top(selection, rows)
     for pane, names in enumerate((left, right)):
-        start = top if pane == active else 0
-        names = names[start:start + 6]
+        start = top if pane == active else other_top
+        names = names[start:start + rows]
         empty = CMD_TAPE_HINT.decode() if devs[pane] == b"TAPE" else "(EMPTY)"
         for i, name in enumerate(names or [empty]):
             lines.append((2 + i, 1 if pane == 0 else 16, name.encode(),
                           pane == active and i + start == selection))
-    return (1, 3, 30, 12, b"COMMANDER", lines)
+    return (x, y, w, h, b"COMMANDER", lines)
 
 
 def doc(name):
@@ -1604,16 +1629,19 @@ def commander_checks(syms, fails, vram0, browse_only=False):
     browse = press(88, 3) + press(96, 19)
     new = press(88, 3) + press(96, 11)
     erase = tap(8, 8)
-    def browser(names, selection=0, status=b"READY", sizes=None):
-        lines = [(1, 1, b"DISK" if EXT else b"RAM", True),
-                 (8, 1, status, False), (9, 1, b"SHIFT+ARROWS ENTER OPEN", False),
-                 (10, 1, b"[OPEN] DELETE REMOVE R LIST", False)]
-        for i, name in enumerate(names or ["(EMPTY)"]):
-            lines.append((2+i, 1, name.encode(), i == selection))
+    def browser(names, selection=0, status=b"READY", sizes=None, h=12):
+        rows, status_row, help1_row, open_row = cmd_layout(h, browse=True)
+        lines = [(1, 1, b"DISK" if EXT else b"RAM", True), (status_row, 1, status, False),
+                 (open_row, 1, b"[OPEN] DELETE REMOVE R LIST", False)]
+        if help1_row:
+            lines.append((help1_row, 1, b"SHIFT+ARROWS ENTER OPEN", False))
+        top = cmd_top(selection, rows)
+        for i, name in enumerate(names[top:top + rows] or ["(EMPTY)"]):
+            lines.append((2+i, 1, name.encode(), i + top == selection))
             if names:
-                size = 256 if sizes is None else sizes[i]
-                lines.append((2+i, 22, f"{size:05d}".encode(), i == selection))
-        return (1, 3, 30, 12, b"COMMANDER", lines)
+                size = 256 if sizes is None else sizes[i + top]
+                lines.append((2+i, 22, f"{size:05d}".encode(), i + top == selection))
+        return (1, 3, 30, h, b"COMMANDER", lines)
     def pick(steps, name, prefix=None, files=fixtures):
         return Run(syms, seed_ram({} if EXT else files) + (prefix or [])
                    + browse + steps + [(15, "")], name, files=files if EXT else None)
@@ -1645,23 +1673,48 @@ def commander_checks(syms, fails, vram0, browse_only=False):
         check(fails, "browse-mouse-" + action, r.peek("WndCount") == 1
               and r.bytes("NoteBuf", 256) == fixtures["BETA"],
               f"selected BETA crc32 {zlib.crc32(r.bytes('NoteBuf', 256)):08x}")
-    # The grip to 4 rows with the selection on the fourth file
-    # (lf-1947): the Commander keeps its 30 by 12, DELTA stays on its
-    # inverted row and [OPEN] on row 10, and ENTER or [OPEN] loads it.
-    def grip_to(x, y):
-        return press(30 * 8 + 2, 14 * 8 + 2)[:1] + [(5, "key_down 6 0x02")] + press(x, y)[:1] + [(5, "key_up 6 0x02")]
-    shrink = down * 3 + grip_to(30 * 8 + 2, 6 * 8 + 2)
-    def fixed(r):
-        return f"size {r.peek('WinW')}x{r.peek('WinH')}, resizing {r.peek('Resizing')}"
-    r = pick(shrink, "browse-shrink")
-    screen(r, "browse-shrink", [browser(left, 3)])
-    check(fails, "browse-shrink-size", (r.peek("WinW"), r.peek("WinH"), r.peek("Resizing"), r.peek("CmdSel0"))
-          == (30, 12, 0, 3), fixed(r) + f", selection {r.peek('CmdSel0')}")
-    for action, activate in [("enter", enter), ("button", mouse + mouse_click(28, 106))]:
-        r = pick(shrink + activate, "browse-shrink-" + action)
-        check(fails, "browse-shrink-" + action, r.peek("WndCount") == 1
+    # The grip with the selection on the fourth file (lf-1949, replacing
+    # lf-1947's fixed 30 by 12): the picker 7 rows high has two file
+    # rows, the status and [OPEN]. The page starts where DELTA is on its
+    # last row (upstream's CmdTop): GAMMA and DELTA, DELTA inverted, and
+    # ENTER or [OPEN], now on screen row 8, loads it. Grown to the
+    # bottom (20 rows) it has 14 file rows, all four files from ALPHA,
+    # DELTA still the inverted one, and the first help row back.
+    def grip_to(x, y, at=(30, 14)):
+        return (press(at[0] * 8 + 2, at[1] * 8 + 2)[:1] + [(5, "key_down 6 0x02")] + press(x, y)[:1]
+                + [(5, "key_up 6 0x02"), (5, "")])
+    shrink = down * 3 + grip_to(30 * 8 + 2, 9 * 8 + 2)
+    grow = shrink + grip_to(30 * 8 + 2, 22 * 8 + 2, at=(30, 9))
+    def sized(r):
+        return (f"size {r.peek('WinW')}x{r.peek('WinH')}, rows {r.peek('CmdRowsN')}, "
+                f"selection {r.peek('CmdSel0')}, top {r.peek('CmdTop0')}")
+    def loaded(r, name, windows=1):
+        check(fails, name, r.peek("WndCount") == windows
               and r.bytes("NoteBuf", 256) == fixtures["DELTA"] and r.bytes("NoteName", 6) == b"DELTA\0",
               f"windows {r.peek('WndCount')}, name {r.bytes('NoteName', 6)!r}")
+    r = pick(shrink, "browse-shrink")
+    screen(r, "browse-shrink", [browser(left, 3, h=7)])
+    check(fails, "browse-shrink-size", (r.peek("WinW"), r.peek("WinH"), r.peek("CmdRowsN"), r.peek("CmdSel0"),
+                                        r.peek("CmdTop0")) == (30, 7, 2, 3, 2), sized(r))
+    for action, activate in [("enter", enter), ("button", mouse + mouse_click(28, 8 * 8 + 2))]:
+        loaded(pick(shrink + activate, "browse-shrink-" + action), "browse-shrink-" + action)
+    # SHIFT+UP and a click on GAMMA there: the page follows, GAMMA on the
+    # last row under BETA; ENTER loads what is shown inverted.
+    for action, steps in [("up", tap(8, 32, True)), ("click", mouse + mouse_click(20, 5 * 8 + 2))]:
+        r = pick(shrink + steps, "browse-shrink-" + action)
+        screen(r, "browse-shrink-" + action, [browser(left, 2, h=7)])
+    r = pick(grow, "browse-grow")
+    screen(r, "browse-grow", [browser(left, 3, h=20)])
+    check(fails, "browse-grow-size", (r.peek("WinW"), r.peek("WinH"), r.peek("CmdRowsN"), r.peek("CmdSel0"),
+                                      r.peek("CmdTop0")) == (30, 20, 14, 3, 0), sized(r))
+    for action, activate in [("enter", enter), ("button", mouse + mouse_click(28, 21 * 8 + 2))]:
+        loaded(pick(grow + activate, "browse-grow-" + action), "browse-grow-" + action)
+    # The 6x4 the grip allows other windows: the picker stops at 30x6,
+    # one file row (DELTA, inverted), the status and [OPEN].
+    r = pick(down * 3 + grip_to(8 * 8 + 2, 4 * 8 + 2), "browse-least")
+    screen(r, "browse-least", [browser(left, 3, h=6)])
+    check(fails, "browse-least-size", (r.peek("WinW"), r.peek("WinH"), r.peek("CmdRowsN"), r.peek("CmdTop0"))
+          == (30, 6, 1, 3), sized(r))
     # repaint pass, its range the rows the selection left and took,
     # no slot dirty, no compose; the directory is not read again
     # (no CmdReadPane) when it confirms the rows (lf-1593), and the
@@ -1933,14 +1986,27 @@ def commander_checks(syms, fails, vram0, browse_only=False):
           f"windows {r.peek('WndCount')}, name {r.bytes('NoteName', 5)!r}, backend {r.peek('StBackend')}")
     rows = [b"BETA"] + [b""] * 15
     screen(r, "cmd-note-screen", [cmdwin(left, right, selection=1), note_win(10, 7, rows, 0, 0, title=b"BETA")])
-    r = run(shrink, "cmd-shrink")
-    screen(r, "cmd-shrink", [cmdwin(left, right, selection=3)])
-    check(fails, "cmd-shrink-size", (r.peek("WinW"), r.peek("WinH"), r.peek("Resizing"), r.peek("CmdSel0"))
-          == (30, 12, 0, 3), fixed(r) + f", selection {r.peek('CmdSel0')}")
-    r = run(shrink + enter, "cmd-shrink-enter")
-    check(fails, "cmd-shrink-enter", r.peek("WndCount") == 2 and r.bytes("NoteBuf", 256) == fixtures["DELTA"]
-          and r.bytes("NoteName", 6) == b"DELTA\0",
-          f"windows {r.peek('WndCount')}, name {r.bytes('NoteName', 6)!r}")
+    # The same in the two pane Commander (lf-1949): 6 rows high it has
+    # two file rows and the status, no help, DELTA inverted on the last;
+    # TAB still swaps the panes there; ENTER loads DELTA; grown to 20
+    # rows both help rows are back over 14 file rows.
+    cmd_shrink = down * 3 + grip_to(30 * 8 + 2, 8 * 8 + 2)
+    cmd_grow = cmd_shrink + grip_to(30 * 8 + 2, 22 * 8 + 2, at=(30, 8))
+    r = run(cmd_shrink, "cmd-shrink")
+    screen(r, "cmd-shrink", [cmdwin(left, right, selection=3, h=6)])
+    check(fails, "cmd-shrink-size", (r.peek("WinW"), r.peek("WinH"), r.peek("CmdRowsN"), r.peek("CmdSel0"),
+                                     r.peek("CmdTop0")) == (30, 6, 2, 3, 2), sized(r))
+    loaded(run(cmd_shrink + enter, "cmd-shrink-enter"), "cmd-shrink-enter", windows=2)
+    r = run(cmd_shrink + tab, "cmd-shrink-tab")
+    screen(r, "cmd-shrink-tab", [cmdwin(left, right, active=1, h=6, other_top=2)])
+    r = run(cmd_grow, "cmd-grow")
+    screen(r, "cmd-grow", [cmdwin(left, right, selection=3, h=20)])
+    check(fails, "cmd-grow-size", (r.peek("WinW"), r.peek("WinH"), r.peek("CmdRowsN"), r.peek("CmdSel0"),
+                                   r.peek("CmdTop0")) == (30, 20, 14, 3, 0), sized(r))
+    loaded(run(cmd_grow + enter, "cmd-grow-enter"), "cmd-grow-enter", windows=2)
+    # Narrower than 30 the grip stops at 30: both panes and the names whole.
+    r = run(grip_to(10 * 8 + 2, 14 * 8 + 2), "cmd-narrow")
+    screen(r, "cmd-narrow", [cmdwin(left, right)])
     r = run(down + open_cmd + press(20, 35), "cmd-instance")
     # The second window closes; the first keeps its own selection/cache.
     check(fails, "cmd-instance", r.peek("WndCount") == 1 and r.peek("CmdSel0") == 1,
@@ -2587,13 +2653,14 @@ def arrange_checks(syms, fails):
           f"top {r.peek('NoteTop')}, crc32 {zlib.crc32(r.nt()):08x}, expected {zlib.crc32(want):08x}")
 
     # Commander has a second pane starting beyond a tiled window's right
-    # edge and a help row on its bottom border: neither may write there.
+    # edge: it may not write there. The tile is 11 rows high, so its
+    # rows follow the height (lf-1949): six file rows, the status and
+    # the second help row on the last row inside the frame.
     cmd = press(180, 3) + press(188, 51)
     steps = opens[0] + cmd + opens[2] + opens[3] + tile
     lines = [(1, 1, b"DISK" if EXT else b"RAM", True), (1, 16, b"RAM", False),
              (2, 1, b"(EMPTY)", True), (2, 16, b"(EMPTY)", False),
-             (8, 1, b"READY", False), (9, 1, CMD_HELP1, False),
-             (10, 1, CMD_HELP2, False)]
+             (8, 1, b"READY", False), (9, 1, CMD_HELP2, False)]
     arranged = [windows[0], (0, 0, 30, 12, b"COMMANDER", lines), windows[2], windows[3]]
     want = compose(expected_nt(), [g + w[4:] for g, w in zip(reversed(tiled(4)), arranged)])
     r = Run(syms, steps + [(15, "")], "arrange-commander", files={})
@@ -5726,12 +5793,16 @@ def frame_checks(syms, fails):
         """`window` where the ROM put the window in `slot`."""
         rec = syms["WndTab"] + slot * syms["WNDRECSZ"] - WORK
         return (r.ram[rec], r.ram[rec + 1]) + window[2:]
-    def picker_win(names, selection=0, status=b"READY"):
-        lines = [(1, 1, b"DISK" if EXT else b"RAM", True), (8, 1, status, False),
-                 (9, 1, b"SHIFT+ARROWS ENTER OPEN", False), (10, 1, b"[OPEN] DELETE REMOVE R LIST", False)]
-        for i, name in enumerate(names):
-            lines += [(2 + i, 1, name.encode(), i == selection), (2 + i, 22, b"00256", i == selection)]
-        return (1, 3, 30, 12, b"COMMANDER", lines)
+    def picker_win(names, selection=0, status=b"READY", h=12):
+        rows, status_row, help1_row, open_row = cmd_layout(h, browse=True)
+        lines = [(1, 1, b"DISK" if EXT else b"RAM", True), (status_row, 1, status, False),
+                 (open_row, 1, b"[OPEN] DELETE REMOVE R LIST", False)]
+        if help1_row:
+            lines.append((help1_row, 1, b"SHIFT+ARROWS ENTER OPEN", False))
+        top = cmd_top(selection, rows)
+        for i, name in enumerate(names[top:top + rows]):
+            lines += [(2 + i, 1, name.encode(), i + top == selection), (2 + i, 22, b"00256", i + top == selection)]
+        return (1, 3, 30, h, b"COMMANDER", lines)
     def row_click(row):
         """A click on the picker's row `row`, the picker at (2, 4) behind the notepad."""
         return s.click(40, (4 + 2 + row) * 8 + 2)
@@ -5787,6 +5858,62 @@ def frame_checks(syms, fails):
         check(fails, name, r.nt() == want and state(r) and after.count("\ncompose") == want_composes and budget,
               f"screen {zlib.crc32(r.nt()):08x}/{zlib.crc32(want):08x}, composes {after.count(chr(10) + 'compose')}/{want_composes}, "
               f"Dropped {m}, longest frame from the mark {longest} us")
+    # The Commander and the picker resized (lf-1949), behind them the
+    # notepad, the selection on DELTA. The largest window: the title
+    # dragged to row 1 and the grip to the screen's corner, 30x22, a
+    # page of 16 rows; its resize commit (the pages read again in the
+    # release's frame), the compose of all 22 rows the frame after, a
+    # SHIFT+UP and a TAB or an [OPEN] click on its last row there. The
+    # smallest: the grip from 30x12 to 30x6 (the picker 30x7), two file
+    # rows, the page from GAMMA. Dropped 0 asserted at 50 and 60 Hz
+    # from the mark, the longest frame reported.
+    def grabbed(x, y, tx, ty):
+        return (s.point(x, y) + [(5, "key_down 6 0x02")] + s.point(tx, ty)
+                + [(5, "key_up 6 0x02"), (15, "")])
+    top_row = drag(100, 4 * 8 + 2, 0, -48) + [(15, "")]            # the title from row 4 to row 1
+    largest = top_row + grabbed(31 * 8 + 2, 12 * 8 + 2, 255, 183)  # the grip at (31, 12) to the corner
+    for name, opened, steps, rows, window, state in [
+            ("fb-cmd-largest", commander, s.down * 3 + [(10, "")] + mark("before") + largest + s.up + [(10, "")]
+             + tab + [(15, "")], 16,
+             lambda r: cmdwin(names, right, active=1, other_top=0, h=22),
+             lambda r: (r.peek("CmdSel0"), r.peek("CmdActive")) == (2, 1)),
+            ("fb-picker-largest", picker, s.down * 3 + [(10, "")] + mark("before") + largest + s.up + [(10, "")], 16,
+             lambda r: picker_win(names, 2, h=22), lambda r: r.peek("CmdSel0") == 2),
+            ("fb-cmd-shrink", commander, s.down * 3 + [(10, "")] + mark("before")
+             + grabbed(31 * 8 + 2, 15 * 8 + 2, 31 * 8 + 2, 9 * 8 + 2), 2,
+             lambda r: cmdwin(names, right, selection=3, h=6), lambda r: r.peek("CmdTop0") == 2),
+            ("fb-picker-shrink", picker, s.down * 3 + [(10, "")] + mark("before")
+             + grabbed(31 * 8 + 2, 15 * 8 + 2, 31 * 8 + 2, 10 * 8 + 2), 2,
+             lambda r: picker_win(names, 3, h=7), lambda r: r.peek("CmdTop0") == 2)]:
+        seed = [] if EXT else seed_ram_steps(syms, files)
+        r = Run(syms, timing + seed + note + opened + steps + mark("end"), name, files=files if EXT else None)
+        m = marks(r)
+        want = compose(expected_nt(), [hi_note, slot_at(r, 1, window(r))])
+        after = r.log.split("\nmark before")[-1]
+        longest = max(map(int, re.findall(r"frame us (\d+)", after)))
+        drops = m["end"] - m["before"]
+        budget = True if EXT else m["before"] == 0 and drops == 0
+        check(fails, name, r.nt() == want and state(r) and r.peek("CmdRowsN") == rows
+              and r.peek("WinH") == window(r)[3] and budget,
+              f"screen {zlib.crc32(r.nt()):08x}/{zlib.crc32(want):08x}, size {r.peek('WinW')}x{r.peek('WinH')} "
+              f"at ({r.peek('WinX')}, {r.peek('WinY')}), rows {r.peek('CmdRowsN')}, Dropped {m}, "
+              f"longest frame from the mark {longest} us")
+    r = Run(syms, timing + ([] if EXT else seed_ram_steps(syms, files)) + note + picker + s.down * 3 + [(10, "")]
+            + largest + mark("before") + s.click(28, 21 * 8 + 2) + [(15, "")] + mark("end"), "fb-picker-largest-open",
+            files=files if EXT else None)
+    # [OPEN] on the last row of that picker: the load into the notepad,
+    # the route of fb-open (picked, closed, loaded in the click's frame).
+    # With DELTA, the fourth file, it was 15.1 ms at 30x12 on 18edc69
+    # already, at the 60 Hz limit; CmdPicked now tries the selection's
+    # own index first (14.8 there, 15.0 at 30x22). As fb-click-stale:
+    # Dropped 0 asserted at 50 Hz, at 60 one allowed and the frame told.
+    m = marks(r)
+    after = r.log.split("\nmark before")[-1]
+    longest = max(map(int, re.findall(r"frame us (\d+)", after)))
+    hz50 = bool(r.bios[0x2B] & 0x80)
+    check(fails, "fb-picker-largest-open", r.peek("WndCount") == 1 and r.bytes("NoteBuf", 256) == files["DELTA"]
+          and (EXT or m["before"] == 0 and m["end"] - m["before"] <= (0 if hz50 else 1)),
+          f"windows {r.peek('WndCount')}, name {r.bytes('NoteName', 6)!r}, Dropped {m}, longest frame from the mark {longest} us")
 
 def note_selection_checks(syms, fails):
     _, _, _, _, click, tap, menu = note_width_steps(syms)

@@ -1,13 +1,8 @@
 ; Resize in cells. Commit on release, keeping allocations out of
-; pointer-motion frames. Minimum frame is 6 x 4 cells. A window whose
-; application says APPF_FIXED keeps its size: Resizing stays 0, so the
-; release commits nothing.
+; pointer-motion frames. Minimum frame is 6 x 4 cells; the Commander's
+; is CMDW x CMDMINH, its two panes whole and in the picker one file
+; row, the status and [OPEN] (lf-1949).
 RszStart:
-                ld      hl,(WinApp)
-                ld      de,APP_FLAGS
-                add     hl,de
-                bit     1,(hl)                  ; APPF_FIXED
-                ret     nz
                 ld      a,1
                 ld      (Resizing),a
                 ret
@@ -17,25 +12,36 @@ RszEnd:
                 ret     z
                 xor     a
                 ld      (Resizing),a
-                call    RowsAddLive
+                call    RowsLiveText            ; the desktop decided at the end
+                ld      hl,(WinX)
+                ld      (RszWasXY),hl
                 ld      hl,(WinW)
+                ld      (RszWasWH),hl
                 push    hl
+                call    RszIsCmd
+                ld      bc,$0604                ; B = the least width, C = height
+                jr      nz,RszLeast
+                ld      bc,CMDW*256+CMDMINH
+RszLeast:
+                push    bc
                 ld      a,(PtrX)
                 srl     a
                 srl     a
                 srl     a
                 ld      hl,WinX
                 sub     (hl)
-                ld      b,6
                 call    RszClamp
                 ld      (WinW),a
+                pop     bc
+                ld      a,c
+                push    af                      ; the least height
+                ld      b,c
                 ld      a,(PtrY)
                 srl     a
                 srl     a
                 srl     a
                 ld      hl,WinY
                 sub     (hl)
-                ld      b,4
                 call    RszClamp
                 ld      b,a
                 ld      a,WINBOTTOM
@@ -44,9 +50,10 @@ RszEnd:
                 jr      c,RszHeight
                 ld      a,b
 RszHeight:
-                cp      4
+                pop     bc                      ; B = the least height
+                cp      b
                 jr      nc,RszAlloc
-                ld      a,4
+                ld      a,b
 RszAlloc:
                 ld      (WinH),a
                 call    WndAllocBuf
@@ -64,6 +71,16 @@ RszPaint:
                 ld      hl,WinH
                 sub     (hl)
                 ld      hl,WinY
+                cp      (hl)
+                jr      nc,RszLeft
+                ld      (hl),a
+RszLeft:
+                ; And the width: a Commander tiled 16 wide at column 16
+                ; takes its 30 columns from further left.
+                ld      a,SCRCOLS
+                ld      hl,WinW
+                sub     (hl)
+                ld      hl,WinX
                 cp      (hl)
                 jr      nc,RszDraw
                 ld      (hl),a
@@ -108,11 +125,36 @@ RszGrown:
 RszShrunk:
                 call    NoteScroll
 RszCompose:
+                ; The Commander's pages read again for its new rows, each
+                ; pane's top from its selection (lf-1949).
+                call    RszIsCmd
+                call    z,CmdResized
                 ld      a,(WndCur)              ; a key in this frame may select
                 ld      (RszSlot),a             ; another before the compose
                 ld      a,3
                 ld      (Resizing),a
-                jp      RowsAddLive
+                ; A grow where it stood uncovers nothing: the shadow under
+                ; it is as it was, so its rows are blitted over it without
+                ; the desktop, as WndOpen's are. Under a Commander grown to
+                ; 30x22 the desktop was 5.1 ms of a 16.5 ms frame at 60 Hz
+                ; (lf-1949). Smaller or moved, the desktop is painted again.
+                ld      hl,(RszWasXY)
+                ld      de,(WinX)
+                or      a
+                sbc     hl,de
+                jp      nz,RowsAddLive
+                ld      a,(RszWasWH)
+                ld      hl,WinW
+                cp      (hl)
+                jr      z,RszWide
+                jp      nc,RowsAddLive          ; narrower
+RszWide:
+                ld      a,(RszWasWH+1)
+                inc     hl                      ; WinH
+                cp      (hl)
+                jp      z,RowsLiveText
+                jp      nc,RowsAddLive          ; lower
+                jp      RowsLiveText
 RszClamp:
                 jr      c,RszMinimum
                 inc     a
@@ -120,4 +162,11 @@ RszClamp:
                 ret     nc
 RszMinimum:
                 ld      a,b
+                ret
+; Z when the live window is a Commander.
+RszIsCmd:
+                ld      hl,(WinApp)
+                ld      de,AppCommander
+                or      a
+                sbc     hl,de
                 ret
