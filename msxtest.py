@@ -2007,6 +2007,23 @@ def commander_checks(syms, fails, vram0, browse_only=False):
     # Narrower than 30 the grip stops at 30: both panes and the names whole.
     r = run(grip_to(10 * 8 + 2, 14 * 8 + 2), "cmd-narrow")
     screen(r, "cmd-narrow", [cmdwin(left, right)])
+    # WINDOW > TILE with a calendar opened after it makes the Commander
+    # 16 wide at column 16, its second pane past the edge (lf-1949
+    # review). TAB there does not make that pane active, so SHIFT+DOWN
+    # moves the left pane's selection and ENTER loads DELTA from it, the
+    # inverted row in view; on the right pane the selection stays ALPHA.
+    # Before, TAB made the hidden pane active and ENTER loaded its file.
+    # A Commander active on its right pane goes back to the left at the
+    # TILE.
+    tile_cmd = press(180, 3) + press(188, 19) + press(180, 3) + press(188, 35) + press(20 * 8 + 2, 1 * 8 + 2)
+    def tiled_state(r):
+        return (r.peek("WinW"), r.peek("CmdActive"), r.peek("CmdSel0"), r.peek("CmdSel1"))
+    for name, before, keys in [("cmd-tile-tab", [], tab + down * 3), ("cmd-tile-active", tab, down * 3)]:
+        r = run(before + tile_cmd + keys, name)
+        check(fails, name, tiled_state(r) == (16, 0, 3, 0),
+              f"width, active pane, selections {tiled_state(r)}")
+        r = run(before + tile_cmd + keys + enter, name + "-enter")
+        loaded(r, name + "-enter", windows=3)
     r = run(down + open_cmd + press(20, 35), "cmd-instance")
     # The second window closes; the first keeps its own selection/cache.
     check(fails, "cmd-instance", r.peek("WndCount") == 1 and r.peek("CmdSel0") == 1,

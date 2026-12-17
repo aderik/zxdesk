@@ -224,6 +224,11 @@ CmdResized:
                 ld      (CmdCacheRows),a
                 call    CmdLayout
                 call    CmdCacheFit
+                ld      a,(CmdPaneW1)           ; the second pane out of view:
+                or      a                       ; the first one active, as TAB
+                jr      nz,CrsPanes             ; cannot reach the second there
+                ld      (CmdActive),a
+CrsPanes:
                 xor     a
                 ld      (CmdPane),a
                 call    CmdTopFix
@@ -934,6 +939,13 @@ CmdPaneSet:
                 ld      hl,CmdActive
                 cp      (hl)
                 jp      z,CmdPainted
+                or      a
+                jr      z,CpsPane
+                ld      a,(CmdPaneW1)           ; a second pane past the edge (a
+                or      a                       ; TILE 16 wide) is not made active:
+                jp      z,CmdStill              ; ENTER, C and D would act on a file
+                ld      a,1                     ; not in view (lf-1949)
+CpsPane:
                 ld      (hl),a
                 xor     a
                 call    CmdPaintPaneSel

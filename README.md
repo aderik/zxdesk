@@ -3369,6 +3369,8 @@ of the existing fb subjects at or under their times on 18edc69.
 | cmd-shrink, -size, -enter, -tab | VIEW > COMMANDER, DELTA, 30x6: two rows, no help, DELTA inverted; ENTER loads DELTA; TAB swaps the panes there |
 | cmd-grow, -size, -enter | to 30x20: 14 rows, both help rows, DELTA inverted; ENTER loads DELTA |
 | cmd-narrow | the grip to 10 columns: the Commander stays 30x12 |
+| cmd-tile-tab, -enter | a calendar opened after the Commander, TILE: the Commander 16 wide at column 16; TAB, 3x SHIFT+DOWN: active pane 0, selections 3 and 0; ENTER loads DELTA, the left pane's. Against the previous `commander.inc`: active 1, selections 0 and 3 (FAIL) |
+| cmd-tile-active, -enter | the same with TAB before the TILE: the TILE makes the left pane active again |
 | arrange-commander | the 16x11 tile: six rows, the status on row 8 and the second help row on row 9 |
 | fb-cmd-largest, fb-picker-largest | a notepad behind, DELTA selected, the title dragged to row 1 and the grip to the corner: 30x22, 16 rows; the commit, the compose, SHIFT+UP and TAB: Dropped 0 at 50 and 60 Hz |
 | fb-cmd-shrink, fb-picker-shrink | 30x12 to 30x6 (picker 30x7): Dropped 0 at 50 and 60 Hz |
@@ -3399,17 +3401,22 @@ was already 15.1 ms at 30x12 on 18edc69 (a probe with the same click),
 at the 60 Hz limit. Its subject therefore allows one dropped frame at
 60 Hz, as fb-click-stale does.
 
-Not changed: WINDOW > TILE still makes a Commander 16 wide, as lf-1947
-recorded. Its rows now follow the tile's height. The blanks of the paint
-routes take their widths from the layout (`CmdLineW`, `CmdPaneW0/1`;
-the picker's sizes only from 28 columns), so nothing is written past
-the edge. Before, TAB at 16 wide blanked 13 cells from column 16 and the
-help row 28 cells, past the buffer's end. The second pane stays out of
-view there.
+WINDOW > TILE still makes a Commander 16 wide, the only route below the
+30-column minimum. Its rows follow the tile's height, and the blanks of
+the paint routes take their widths from the layout (`CmdLineW`,
+`CmdPaneW0/1`; the picker's sizes only from 28 columns), so nothing is
+written past the edge. Before, TAB at 16 wide blanked 13 cells from
+column 16 and the help row 28 cells, past the buffer's end. The second
+pane is out of view there, so it cannot be made active: TAB and RIGHT
+do nothing while `CmdPaneW1` is 0, and a TILE that leaves the
+Commander on its second pane makes the first one active
+(`CmdResized`). ENTER, C and D therefore act on the inverted row in
+view. Before this (review of lf-1949), TAB made the hidden pane active,
+and SHIFT+DOWN and ENTER loaded a file shown nowhere.
 
 Budget, base 18edc69 → this change (the last byte before `NsanTab`'s $FF
-pad): normal ROM **29,084 → 29,610 bytes (+526)**, TEST **30,938 →
-31,464 (+526)**. Static RAM ($C000-$F37F) **4,014 → 3,852 (-162)**:
+pad): normal ROM **29,084 → 29,631 bytes (+547)**, TEST **30,938 →
+31,485 (+547)**. Static RAM ($C000-$F37F) **4,014 → 3,852 (-162)**:
 the state (`CMDSTSZ`) goes from 204 to 37 bytes. The two 90-byte pages
 leave it, and the two page pointers (4), the block's rows (1) and the
 layout (8) come in. `RszWasXY`/`RszWasWH` (4) and `CmdCacheOld` (1)
