@@ -1645,7 +1645,23 @@ def commander_checks(syms, fails, vram0, browse_only=False):
         check(fails, "browse-mouse-" + action, r.peek("WndCount") == 1
               and r.bytes("NoteBuf", 256) == fixtures["BETA"],
               f"selected BETA crc32 {zlib.crc32(r.bytes('NoteBuf', 256)):08x}")
-    # A move of the selection paints its two rows alone (lf-1590): one
+    # The grip to 4 rows with the selection on the fourth file
+    # (lf-1947): the Commander keeps its 30 by 12, DELTA stays on its
+    # inverted row and [OPEN] on row 10, and ENTER or [OPEN] loads it.
+    def grip_to(x, y):
+        return press(30 * 8 + 2, 14 * 8 + 2)[:1] + [(5, "key_down 6 0x02")] + press(x, y)[:1] + [(5, "key_up 6 0x02")]
+    shrink = down * 3 + grip_to(30 * 8 + 2, 6 * 8 + 2)
+    def fixed(r):
+        return f"size {r.peek('WinW')}x{r.peek('WinH')}, resizing {r.peek('Resizing')}"
+    r = pick(shrink, "browse-shrink")
+    screen(r, "browse-shrink", [browser(left, 3)])
+    check(fails, "browse-shrink-size", (r.peek("WinW"), r.peek("WinH"), r.peek("Resizing"), r.peek("CmdSel0"))
+          == (30, 12, 0, 3), fixed(r) + f", selection {r.peek('CmdSel0')}")
+    for action, activate in [("enter", enter), ("button", mouse + mouse_click(28, 106))]:
+        r = pick(shrink + activate, "browse-shrink-" + action)
+        check(fails, "browse-shrink-" + action, r.peek("WndCount") == 1
+              and r.bytes("NoteBuf", 256) == fixtures["DELTA"] and r.bytes("NoteName", 6) == b"DELTA\0",
+              f"windows {r.peek('WndCount')}, name {r.bytes('NoteName', 6)!r}")
     # repaint pass, its range the rows the selection left and took,
     # no slot dirty, no compose; the directory is not read again
     # (no CmdReadPane) when it confirms the rows (lf-1593), and the
@@ -1917,6 +1933,14 @@ def commander_checks(syms, fails, vram0, browse_only=False):
           f"windows {r.peek('WndCount')}, name {r.bytes('NoteName', 5)!r}, backend {r.peek('StBackend')}")
     rows = [b"BETA"] + [b""] * 15
     screen(r, "cmd-note-screen", [cmdwin(left, right, selection=1), note_win(10, 7, rows, 0, 0, title=b"BETA")])
+    r = run(shrink, "cmd-shrink")
+    screen(r, "cmd-shrink", [cmdwin(left, right, selection=3)])
+    check(fails, "cmd-shrink-size", (r.peek("WinW"), r.peek("WinH"), r.peek("Resizing"), r.peek("CmdSel0"))
+          == (30, 12, 0, 3), fixed(r) + f", selection {r.peek('CmdSel0')}")
+    r = run(shrink + enter, "cmd-shrink-enter")
+    check(fails, "cmd-shrink-enter", r.peek("WndCount") == 2 and r.bytes("NoteBuf", 256) == fixtures["DELTA"]
+          and r.bytes("NoteName", 6) == b"DELTA\0",
+          f"windows {r.peek('WndCount')}, name {r.bytes('NoteName', 6)!r}")
     r = run(down + open_cmd + press(20, 35), "cmd-instance")
     # The second window closes; the first keeps its own selection/cache.
     check(fails, "cmd-instance", r.peek("WndCount") == 1 and r.peek("CmdSel0") == 1,
