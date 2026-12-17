@@ -2721,6 +2721,41 @@ def arrange_checks(syms, fails):
         check(fails, f"arrange-close-{n}", r.peek('WndCount') == 0 and blocks == want_heap
               and r.nt() == expected_nt(), f"heap {blocks}, crc32 {zlib.crc32(r.nt()):08x}")
 
+    # A press or a key while a TILE is under way (lf-1965) finishes it
+    # first (ArrFinish), then is handled: a second TILE (GRAPH+T) three
+    # frames after the pick, of the four windows; a B typed into the
+    # notepad in front of a calendar; a press on the calendar's title,
+    # which raises it. The compositor's screen, the geometry, the z
+    # order, and the note at ArrFinish that the job was still under way.
+    def picked(x, y):
+        return press(180, 3) + [(5, f"debug write memory {syms['PtrX']} {x}; debug write memory {syms['PtrY']} {y}; "
+                                    f"debug write memory {syms['EvLastX']} {x}; debug write memory {syms['EvLastY']} {y}"),
+                                (5, "key_down 6 0x02"), (2, "key_up 6 0x02")]
+    busy = [(1, f"debug set_bp {syms['ArrFinish']} {{[debug read memory {syms['ArrJob']}] != 0}} {{note \"finish job\"}}")]
+    graph_t = [(1, "key_down 6 4"), (1, "key_down 5 0x02"), (3, "key_up 5 0x02"), (2, "key_up 6 4")]
+    b_key = [(1, "key_down 2 0x80"), (3, "key_up 2 0x80")]
+    title = [(1, f"debug write memory {syms['PtrX']} 170; debug write memory {syms['PtrY']} 10; "
+                 f"debug write memory {syms['EvLastX']} 170; debug write memory {syms['EvLastY']} 10"),
+             (1, "key_down 6 0x02"), (3, "key_up 6 0x02")]
+    halves = list(reversed(tiled(2)))
+    note_ab = note_win(0, 0, [b"AB"] + [b""] * 15, 2, 0)
+    for name, n, steps, z, wins in [
+            ("arrange-busy-tile", 4, sum(opens, []) + cascade + busy + picked(188, 35) + graph_t, [3, 2, 1, 0],
+             [g + w[4:] for g, w in zip(list(reversed(tiled(4))), windows)]),
+            ("arrange-busy-key", 2, opens[0] + opens[1] + busy + picked(188, 35) + b_key, [1, 0],
+             [halves[0] + windows[0][4:], halves[1] + note_ab[4:]]),
+            ("arrange-busy-click", 2, opens[0] + opens[1] + busy + picked(188, 35) + title, [0, 1],
+             [halves[1] + windows[1][4:], halves[0] + windows[0][4:]])]:
+        r = Run(syms, steps + [(30, "")], name)
+        actual = [tuple(r.ram[syms['WndTab'] - WORK + i * 15:syms['WndTab'] - WORK + i * 15 + 4]) for i in range(n)]
+        want = compose(expected_nt(), wins)
+        blocks = heap_walk(r, syms['HeapBase'], r.peek('HeapEnd', 2))
+        check(fails, name, r.nt() == want and r.bytes('WndZ', n) == bytes(z)
+              and sorted(actual) == sorted(w[:4] for w in wins) and "\nfinish job" in r.log
+              and r.peek("ArrJob") == 0 and blocks[-1][0] + 4 + blocks[-1][1] == r.peek('HeapEnd', 2),
+              f"geometry {actual}, z {list(r.bytes('WndZ', n))}, finished early {chr(10) + 'finish job' in r.log}, "
+              f"crc32 {zlib.crc32(r.nt()):08x}, expected {zlib.crc32(want):08x}")
+
     # TILE resets the viewport when the whole document fits and blanks
     # the extra space without treating following state bytes as text.
     last_row = [(5, f"debug write memory {syms['NoteCY']} 15; "
@@ -6050,29 +6085,77 @@ def frame_checks(syms, fails):
           f"windows {r.peek('WndCount')}, name {r.bytes('NoteName', 6)!r}, Dropped {m}, longest frame from the mark {longest} us")
     # WINDOW > TILE with the Commander (lf-1964): the notepad with HI,
     # the Commander and a calendar (fb-tile-cmd), then ABOUT as well
-    # (fb-tile-four). The Commander gets the top half, 32x11, its pages
-    # read again for six rows; every window gets a fresh buffer and the
-    # desktop is repainted, all in the click's frame. The measured
-    # exception: on 76d2a3a (the Commander 16 wide) that frame was
-    # 62.6 ms with three windows and 68.4-70.3 with four, three dropped
-    # (four at 60 Hz with four windows); now 63.5 and 66.0 ms. So no
-    # more dropped than there: three, four with four windows. The
-    # longest frame reported.
+    # (fb-tile-four); without the Commander, the notepad, a calendar and
+    # ABOUT (fb-tile-plain); VIEW > CASCADE of the four (fb-cascade-four).
+    # In one frame that was 63.7 ms with three windows and 66.2-66.4
+    # with four on 89b8975, three dropped (four at 60 Hz with four), and
+    # CASCADE 50.8 ms, three dropped. Since lf-1965 the pick's frame
+    # paints the desktop and the windows follow back to front, a window
+    # every four frames (place, compose, blit, the blit's flush): Dropped
+    # 0 asserted at 50 and 60 Hz from the mark, the longest frame told.
+    # Every frame's screen from the pick on is read at MainLoop: until
+    # the desktop it is the screen before, then the desktop with the
+    # back k windows' buffers at their new places, k counting 0 up to
+    # all of them one at a time, so no window stands at its old place
+    # over a moved one; the last is all of them.
     calendar = s.click(180, 3) + s.click(188, 19) + [(15, "")]
     about = s.click(8, 3) + s.click(16, 11) + [(15, "")]
-    tile = s.click(180, 3) + s.click(188, 35)
-    for name, opened, n, allowed in [("fb-tile-cmd", note + commander + calendar, 3, 3),
-                                     ("fb-tile-four", note + commander + calendar + about, 4, 4)]:
+    view = s.click(180, 3)
+    tile, cascade = s.click(188, 35), s.click(188, 27)
+    capture = [(1, f"debug set_bp {syms['MainLoop']} {{[info exists ::cap]}} "
+                   f"{{binary scan [debug read_block VRAM {NT} {COLS * ROWS}] H* h; note \"vram $h\"}}")]
+    for name, opened, act, n, cell in [("fb-tile-cmd", note + commander + calendar, tile, 3, (0, 1, 32, 11)),
+                                       ("fb-tile-four", note + commander + calendar + about, tile, 4, (0, 1, 32, 11)),
+                                       ("fb-tile-plain", note + calendar + about, tile, 3, (16, 1, 16, 11)),
+                                       ("fb-cascade-four", note + commander + calendar + about, cascade, 4, (2, 3, 30, 12))]:
         seed = [] if EXT else seed_ram_steps(syms, files)
-        r = Run(syms, timing + seed + opened + mark("before") + tile + [(15, "")] + mark("end"), name,
-                files=files if EXT else None)
+        r = Run(syms, timing + capture + seed + opened + mark("before") + view + [(1, "set ::cap 1")] + act
+                + [(40, "")] + mark("end"), name, files=files if EXT else None)
         m = marks(r)
         after = r.log.split("\nmark before")[-1]
         longest = max(map(int, re.findall(r"frame us (\d+)", after)))
-        cmd = tuple(r.ram[syms["WndTab"] + syms["WNDRECSZ"] - WORK:][:4])
-        budget = True if EXT else m["before"] == 0 and m["end"] - m["before"] <= allowed
-        check(fails, name, r.peek("WndCount") == n and cmd == (0, 1, 32, 11) and budget,
-              f"windows {r.peek('WndCount')}, Commander at {cmd}, Dropped {m}, longest frame from the mark {longest} us")
+        shown = [bytes.fromhex(h) for h in re.findall(r"\nvram ([0-9a-f]+)", r.log)]
+        ks, before = arranged_frames(r, shown, n)
+        rec = syms["WndTab"] + syms["WNDRECSZ"] - WORK
+        slot1 = tuple(r.ram[rec:rec + 4])
+        budget = True if EXT else m["before"] == 0 and m["end"] - m["before"] == 0
+        check(fails, name, r.peek("WndCount") == n and slot1 == cell and ks == list(range(n + 1))
+              and r.nt() == shown[-1] and r.peek("ArrJob") == 0 and budget,
+              f"windows {r.peek('WndCount')}, slot 1 at {slot1}, frames {before} as before then windows {ks}, "
+              f"Dropped {m}, longest frame from the mark {longest} us")
+
+def arranged_frames(r, shown, n):
+    """The screens `shown` frame by frame after a TILE or CASCADE of `n`
+    windows: how many frames show the screen of the first one, then for
+    each distinct screen after them k, the number of windows on it, when
+    it is the desktop (expected_nt) with the back k windows' buffers
+    from the heap at their new places, back to front; None when it is
+    no such screen or k goes down."""
+    syms = r.syms
+    def window(slot):
+        rec = syms["WndTab"] + slot * syms["WNDRECSZ"] - WORK
+        x, y, w, h = r.ram[rec:rec + 4]
+        bufp = int.from_bytes(r.ram[rec + 6:rec + 8], "little") - WORK
+        return x, y, w, h, r.ram[bufp:bufp + w * h]
+    back = [window(slot) for slot in reversed(r.bytes("WndZ", n))]
+    screens, nt = [], bytearray(expected_nt())
+    screens.append(bytes(nt))
+    for x, y, w, h, buf in back:
+        for row in range(h):
+            nt[(y + row) * COLS + x:(y + row) * COLS + x + w] = buf[row * w:(row + 1) * w]
+        screens.append(bytes(nt))
+    before = 0
+    while before < len(shown) and shown[before] == shown[0] and shown[before] not in screens:
+        before += 1
+    ks = []
+    for frame in shown[before:]:
+        k = screens.index(frame) if frame in screens else None
+        if k is None or ks and (ks[-1] is None or k < ks[-1]):
+            ks.append(None)
+            break
+        if not ks or k != ks[-1]:
+            ks.append(k)
+    return ks, before
 
 def note_selection_checks(syms, fails):
     _, _, _, _, click, tap, menu = note_width_steps(syms)

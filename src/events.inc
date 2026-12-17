@@ -97,6 +97,8 @@ EvDispatch:
                 ret     z
                 cp      EV_TYPES+1
                 jr      nc,EvDispatch   ; unknown type, discard
+                bit     0,a             ; a press or a key: a TILE or a CASCADE
+                call    z,ArrFinish     ; under way is finished first (lf-1965)
                 dec     a
                 add     a,a
                 ld      l,a

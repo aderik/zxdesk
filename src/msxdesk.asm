@@ -234,6 +234,8 @@ _ram            defl    _ram+size
                 var     ArrI, 1
                 var     ArrTab, 2
                 var     ArrRest, 2      ; the other windows' cells beside ArrTab (lf-1964)
+                var     ArrCells, 8     ; WNDMAX cells, by z index; 0: cascade (lf-1965)
+                var     ArrJob, 1       ; a TILE or CASCADE under way: ArrStep's phase
                 var     WndCur, 1
                 var     Resizing, 1     ; 0 idle, 1 held, 3 allocated: compose next
                                         ; frame, 2 composed: blit next frame
