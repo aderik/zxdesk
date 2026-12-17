@@ -2033,23 +2033,46 @@ def commander_checks(syms, fails, vram0, browse_only=False):
     # Narrower than 30 the grip stops at 30: both panes and the names whole.
     r = run(grip_to(10 * 8 + 2, 14 * 8 + 2), "cmd-narrow")
     screen(r, "cmd-narrow", [cmdwin(left, right)])
-    # WINDOW > TILE with a calendar opened after it makes the Commander
-    # 16 wide at column 16, its second pane past the edge (lf-1949
-    # review). TAB there does not make that pane active, so SHIFT+DOWN
-    # moves the left pane's selection and ENTER loads DELTA from it, the
-    # inverted row in view; on the right pane the selection stays ALPHA.
-    # Before, TAB made the hidden pane active and ENTER loaded its file.
-    # A Commander active on its right pane goes back to the left at the
-    # TILE.
-    tile_cmd = press(180, 3) + press(188, 19) + press(180, 3) + press(188, 35) + press(20 * 8 + 2, 1 * 8 + 2)
+    # WINDOW > TILE with a calendar opened after it (lf-1964): the
+    # Commander takes the top half full width, 32x11 at row 1, the
+    # calendar the bottom half, so both panes are in view. Its title
+    # clicked, TAB makes the right pane active, SHIFT+DOWN three times
+    # moves its selection to DELTA and ENTER loads DELTA from that pane
+    # (on the disk the right pane is RAM, so RAM has the files too).
+    # A Commander active on its right pane keeps it at the TILE. Four
+    # windows (a calendar, ABOUT and a second calendar after it): the
+    # Commander keeps the top half, the others share the bottom one;
+    # the second calendar, in front, closed to make room for the
+    # notepad ENTER opens. lf-1949's guard (a pane out of view cannot
+    # be made active) stays for a Commander narrowed by other means.
+    tile = press(180, 3) + press(188, 35)
+    calendar = press(180, 3) + press(188, 19)
+    about = press(8, 3) + press(16, 11)
+    front = press(20 * 8 + 2, 1 * 8 + 2)
+    tile_cmd = calendar + tile + front
+    tile_four = calendar + about + calendar + tile + press(2, 12 * 8 + 2) + front
     def tiled_state(r):
-        return (r.peek("WinW"), r.peek("CmdActive"), r.peek("CmdSel0"), r.peek("CmdSel1"))
-    for name, before, keys in [("cmd-tile-tab", [], tab + down * 3), ("cmd-tile-active", tab, down * 3)]:
-        r = run(before + tile_cmd + keys, name)
-        check(fails, name, tiled_state(r) == (16, 0, 3, 0),
-              f"width, active pane, selections {tiled_state(r)}")
-        r = run(before + tile_cmd + keys + enter, name + "-enter")
-        loaded(r, name + "-enter", windows=3)
+        return (r.peek("WinX"), r.peek("WinY"), r.peek("WinW"), r.peek("WinH"), r.peek("CmdActive"),
+                r.peek("CmdSel0"), r.peek("CmdSel1"), r.peek("CmdPaneW1") > 0)
+    for name, before, steps, others in [
+            ("cmd-tile-tab", [], tile_cmd + tab, [(0, 12, 32, 11)]),
+            ("cmd-tile-active", tab, tile_cmd, [(0, 12, 32, 11)]),
+            ("cmd-tile-four", [], tile_four + tab, [(16, 17, 16, 6), (16, 12, 16, 5)])]:
+        r = run(before + steps + down * 3, name, ram=fixtures)
+        check(fails, name, tiled_state(r) == (0, 1, 32, 11, 1, 0, 3, True),
+              f"x, y, width, height, active pane, selections, second pane in view {tiled_state(r)}")
+        backs = [g + w[4:] for g, w in zip(others, [cal_win(0, 0), about_win(0, 0)])]
+        screen(r, name + "-screen", backs + [cmdwin(left, left, active=1, selection=3, x=0, y=1, w=32, h=11)])
+        r = run(before + steps + down * 3 + enter, name + "-enter", ram=fixtures)
+        loaded(r, name + "-enter", windows=len(others) + 2)
+    # The guard itself: a breakpoint makes the tile 16 wide when
+    # CmdResized lays it out (the buffer stays 32x11, so nothing is
+    # written past it); TAB then leaves the left pane active and
+    # SHIFT+DOWN moves its selection.
+    narrow = [(5, f"debug set_bp {syms['CmdResized']} {{}} {{debug write memory {syms['WinW']} 16}}")]
+    r = run(narrow + calendar + tile + press(8 * 8 + 2, 1 * 8 + 2) + tab + down * 3, "cmd-tile-guard", ram=fixtures)
+    check(fails, "cmd-tile-guard", tiled_state(r) == (0, 1, 16, 11, 0, 3, 0, False),
+          f"x, y, width, height, active pane, selections, second pane in view {tiled_state(r)}")
     r = run(down + open_cmd + press(20, 35), "cmd-instance")
     # The second window closes; the first keeps its own selection/cache.
     check(fails, "cmd-instance", r.peek("WndCount") == 1 and r.peek("CmdSel0") == 1,
@@ -2710,28 +2733,81 @@ def arrange_checks(syms, fails):
     check(fails, "arrange-note-bottom", r.nt() == want and r.peek('NoteTop') == 0,
           f"top {r.peek('NoteTop')}, crc32 {zlib.crc32(r.nt()):08x}, expected {zlib.crc32(want):08x}")
 
-    # Commander has a second pane starting beyond a tiled window's right
-    # edge: it may not write there. The tile is 11 rows high, so its
-    # rows follow the height (lf-1949): six file rows, the status and
-    # the second help row on the last row inside the frame.
+    # A Commander or a picker needs 30x6 for its two panes (lf-1964):
+    # with one on the desktop TILE takes the README's cells, the
+    # full-width ones for the Commanders front to back, the others for
+    # the other windows front to back. Here the Commander gets the top
+    # half, 32x11, both panes in view: six file rows, the status and
+    # the second help row on the last row inside the frame; in the
+    # bottom half the second calendar in front, then ABOUT, then the
+    # first calendar.
+    def wide_tiled(kinds):
+        """Front-to-back cells for `kinds` (front to back, True for a
+        Commander), computed independently of the ROM table."""
+        n, c = len(kinds), sum(kinds)
+        if not c:
+            return tiled(n)
+        cells = {1: [(0, 1, 32, 22)],
+                 2: [(0, 1, 32, 11), (0, 12, 32, 11)],
+                 3: [(0, 1, 32, 11), (0, 12, 16, 11), (16, 12, 16, 11)] if c == 1 else
+                    [(0, 1, 32, 7), (0, 8, 32, 7), (0, 15, 32, 8)],
+                 4: {1: [(0, 1, 32, 11), (0, 12, 16, 11), (16, 12, 16, 5), (16, 17, 16, 6)],
+                     2: [(0, 1, 32, 7), (0, 8, 32, 7), (0, 15, 16, 8), (16, 15, 16, 8)],
+                     3: [(0, 1, 32, 6), (0, 7, 32, 6), (0, 13, 32, 6), (0, 19, 32, 4)],
+                     4: [(0, 16, 32, 7), (0, 11, 32, 6), (0, 6, 32, 6), (0, 1, 32, 6)]}.get(c)}[n]
+        wide, rest = iter(cells[:c]), iter(cells[c:])
+        return [next(wide) if k else next(rest) for k in kinds]
     cmd = press(180, 3) + press(188, 51)
     steps = opens[0] + cmd + opens[2] + opens[3] + tile
     lines = [(1, 1, b"DISK" if EXT else b"RAM", True), (1, 16, b"RAM", False),
              (2, 1, b"(EMPTY)", True), (2, 16, b"(EMPTY)", False),
              (8, 1, b"READY", False), (9, 1, CMD_HELP2, False)]
     arranged = [windows[0], (0, 0, 30, 12, b"COMMANDER", lines), windows[2], windows[3]]
-    want = compose(expected_nt(), [g + w[4:] for g, w in zip(reversed(tiled(4)), arranged)])
+    cells = list(reversed(wide_tiled([False, False, True, False])))
+    want = compose(expected_nt(), [g + w[4:] for g, w in zip(cells, arranged)])
     r = Run(syms, steps + [(15, "")], "arrange-commander", files={})
-    check(fails, "arrange-commander", r.nt() == want,
-          f"crc32 {zlib.crc32(r.nt()):08x}, expected {zlib.crc32(want):08x}")
-    for x, y, _, _ in tiled(4):
+    actual = [tuple(r.ram[syms['WndTab'] - WORK + i * 15:syms['WndTab'] - WORK + i * 15 + 4]) for i in range(4)]
+    check(fails, "arrange-commander", r.nt() == want and actual == cells and r.peek("CmdPaneW1") > 0,
+          f"geometry {actual}, crc32 {zlib.crc32(r.nt()):08x}, expected {zlib.crc32(want):08x}")
+    for x, y, _, _ in reversed(cells):
         steps += press(x * 8 + 2, y * 8 + 2)
     r = Run(syms, steps + [(15, "")], "arrange-commander-close", files={})
     blocks = heap_walk(r, syms['HeapBase'], r.peek('HeapEnd', 2))
     check(fails, "arrange-commander-close", r.peek('WndCount') == 0 and r.nt() == expected_nt()
           and blocks == [(syms['HeapBase'], r.peek('HeapEnd', 2) - syms['HeapBase'] - 4, 0, 0)],
           f"heap {blocks}")
-
+    # The other sets by geometry (slots back to front, `kinds` in the
+    # order of opening): every Commander at least 30x6 and on the
+    # desktop. Four Commanders cannot have 6 rows each: they overlap a
+    # row, the front one lowest, each title in view. The picker
+    # (FILE > OPEN) counts as a Commander. Closing them all frees the
+    # heap.
+    picker = press(88, 3) + press(96, 19)
+    for name, kinds, opened in [
+            ("arrange-cmd-cal", [True, False], cmd + opens[0]),
+            ("arrange-cal-cmd", [False, True], opens[0] + cmd),
+            ("arrange-cmd-two", [True, True], cmd + cmd),
+            ("arrange-cmd-three-one", [True, False, False], cmd + opens[0] + opens[2]),
+            ("arrange-cmd-three-two", [True, False, True], cmd + opens[0] + cmd),
+            ("arrange-cmd-three-three", [True, True, True], cmd * 3),
+            ("arrange-cmd-four-two", [False, True, False, True], opens[0] + cmd + opens[2] + cmd),
+            ("arrange-cmd-four-three", [True, True, False, True], cmd + cmd + opens[0] + cmd),
+            ("arrange-cmd-four-four", [True] * 4, cmd * 4),
+            ("arrange-picker", [True, False], picker + opens[0])]:
+        r = Run(syms, opened + tile + [(15, "")], name, files={})
+        n = len(kinds)
+        cells = list(reversed(wide_tiled(list(reversed(kinds)))))
+        actual = [tuple(r.ram[syms['WndTab'] - WORK + i * 15:syms['WndTab'] - WORK + i * 15 + 4]) for i in range(n)]
+        fits = all(w >= 30 and h >= 6 and x + w <= 32 and y + h <= 23
+                   for (x, y, w, h), k in zip(actual, kinds) if k)
+        closes = []
+        for x, y, _, _ in reversed(actual):
+            closes += press(x * 8 + 2, y * 8 + 2)
+        r2 = Run(syms, opened + tile + closes + [(15, "")], name + "-close", files={})
+        blocks = heap_walk(r2, syms['HeapBase'], r2.peek('HeapEnd', 2))
+        check(fails, name, actual == cells and fits and r.peek('WndCount') == n and r2.peek('WndCount') == 0
+              and blocks == [(syms['HeapBase'], r2.peek('HeapEnd', 2) - syms['HeapBase'] - 4, 0, 0)],
+              f"geometry {actual}, expected {cells}, windows {r.peek('WndCount')}/{r2.peek('WndCount')}, heap {blocks}")
 
 def note_load_checks(syms, fails):
     print("notepad load failures:")
@@ -5972,6 +6048,31 @@ def frame_checks(syms, fails):
     check(fails, "fb-picker-largest-open", r.peek("WndCount") == 1 and r.bytes("NoteBuf", 256) == files["DELTA"]
           and (EXT or m["before"] == 0 and m["end"] - m["before"] <= (0 if hz50 else 1)),
           f"windows {r.peek('WndCount')}, name {r.bytes('NoteName', 6)!r}, Dropped {m}, longest frame from the mark {longest} us")
+    # WINDOW > TILE with the Commander (lf-1964): the notepad with HI,
+    # the Commander and a calendar (fb-tile-cmd), then ABOUT as well
+    # (fb-tile-four). The Commander gets the top half, 32x11, its pages
+    # read again for six rows; every window gets a fresh buffer and the
+    # desktop is repainted, all in the click's frame. The measured
+    # exception: on 76d2a3a (the Commander 16 wide) that frame was
+    # 62.6 ms with three windows and 68.4-70.3 with four, three dropped
+    # (four at 60 Hz with four windows); now 63.5 and 66.0 ms. So no
+    # more dropped than there: three, four with four windows. The
+    # longest frame reported.
+    calendar = s.click(180, 3) + s.click(188, 19) + [(15, "")]
+    about = s.click(8, 3) + s.click(16, 11) + [(15, "")]
+    tile = s.click(180, 3) + s.click(188, 35)
+    for name, opened, n, allowed in [("fb-tile-cmd", note + commander + calendar, 3, 3),
+                                     ("fb-tile-four", note + commander + calendar + about, 4, 4)]:
+        seed = [] if EXT else seed_ram_steps(syms, files)
+        r = Run(syms, timing + seed + opened + mark("before") + tile + [(15, "")] + mark("end"), name,
+                files=files if EXT else None)
+        m = marks(r)
+        after = r.log.split("\nmark before")[-1]
+        longest = max(map(int, re.findall(r"frame us (\d+)", after)))
+        cmd = tuple(r.ram[syms["WndTab"] + syms["WNDRECSZ"] - WORK:][:4])
+        budget = True if EXT else m["before"] == 0 and m["end"] - m["before"] <= allowed
+        check(fails, name, r.peek("WndCount") == n and cmd == (0, 1, 32, 11) and budget,
+              f"windows {r.peek('WndCount')}, Commander at {cmd}, Dropped {m}, longest frame from the mark {longest} us")
 
 def note_selection_checks(syms, fails):
     _, _, _, _, click, tap, menu = note_width_steps(syms)

@@ -188,10 +188,56 @@ Application text is clipped to the resized interior; each window keeps its
 own state. If a replacement buffer cannot be allocated, that window keeps
 its previous buffer and geometry.
 
+A Commander or a picker (FILE > OPEN) needs at least 30x6 for its two
+panes (lf-1964), which a 16-column cell does not give. With one or more
+of them on the desktop, TILE uses full-width bands instead. The
+Commanders take the full-width cells front to back, and the other
+windows take the remaining cells front to back (cells as x,y,w,h; C =
+Commanders, O = other windows):
+
+| windows | Commanders | Commander cells | other cells |
+|---|---|---|---|
+| 1 | 1 | 0,1,32,22 | |
+| 2 | 1 or 2 | 0,1,32,11 and 0,12,32,11, top first | the rest |
+| 3 | 1 | 0,1,32,11 | 0,12,16,11, 16,12,16,11 |
+| 3 | 2 or 3 | 0,1,32,7, 0,8,32,7, 0,15,32,8 | the rest |
+| 4 | 1 | 0,1,32,11 | 0,12,16,11, 16,12,16,5, 16,17,16,6 |
+| 4 | 2 | 0,1,32,7, 0,8,32,7 | 0,15,16,8, 16,15,16,8 |
+| 4 | 3 | 0,1,32,6, 0,7,32,6, 0,13,32,6 | 0,19,32,4 |
+| 4 | 4 | 0,16,32,7, 0,11,32,6, 0,6,32,6, 0,1,32,6 | |
+
+Four Commanders cannot each have 6 rows in 22 rows, so they overlap by
+one row. The front one is lowest, so each covers only the bottom edge of
+the one behind it, and every title, both panes and the status stay in
+view. Without a Commander, TILE is unchanged. The guard of lf-1949 (a
+pane out of view cannot be made active) stays in place as a safety net.
+
 `./test.sh --arrange` checks zero through four windows, CASCADE then TILE,
 repeated arrangements, allocator failure, compositor bytes and complete
 heap recovery after closing. It also runs the window and notepad/clock
-regressions. Arrangement scratch adds **3 bytes** of static RAM. A tile
+regressions. arrange-commander checks the screen of a Commander with
+three other windows. arrange-cmd-* and arrange-picker check every row
+of the table above by geometry, and the heap after the windows are
+closed. Arrangement scratch adds **5 bytes** of static RAM (`ArrI`,
+`ArrTab` and, since lf-1964, `ArrRest` for the other windows' cells).
+
+TILE does all its work in the click's frame: it selects every window,
+allocates every buffer, reads the Commander's pages again and repaints
+the whole desktop. fb-tile-cmd (a notepad, the Commander and a
+calendar) and fb-tile-four (with ABOUT as well) measure that frame. It
+was already 62.6 ms with three windows and 68.4–70.3 ms with four on
+76d2a3a, with the Commander 16 wide: three frames dropped, and four at
+60 Hz with four windows. With lf-1964 the figures are 63.5 and 66.0 ms.
+This is a measured exception: the subjects assert no more drops than
+on 76d2a3a (three, and four with four windows). Spreading TILE over
+several frames is a separate change.
+
+Budget lf-1964, base 76d2a3a (the last byte before `NsanTab`'s $FF
+pad): normal ROM **30,181 → 30,364 bytes (+183)**, of which 110 are the
+cell tables. TEST ROM **32,035 → 32,218 (+183)**, still 256 bytes free.
+Static RAM **3,855 → 3,857 (+2, `ArrRest`)**. Heap **8,433 → 8,431**
+(-2), **3,048 → 3,046** with a disk ROM. A tiled Commander's buffer is
+W×H as for every window, 352 bytes at 32x11 (176 at the old 16x11). A tile
 temporarily holds one replacement buffer before freeing the old one (up to
 704 payload bytes plus a four-byte heap header).
 
@@ -3459,9 +3505,11 @@ of the existing fb subjects at or under their times on 18edc69.
 | cmd-shrink, -size, -enter, -tab | VIEW > COMMANDER, DELTA, 30x6: two rows, no help, DELTA inverted; ENTER loads DELTA; TAB swaps the panes there |
 | cmd-grow, -size, -enter | to 30x20: 14 rows, both help rows, DELTA inverted; ENTER loads DELTA |
 | cmd-narrow | the grip to 10 columns: the Commander stays 30x12 |
-| cmd-tile-tab, -enter | a calendar opened after the Commander, TILE: the Commander 16 wide at column 16; TAB, 3x SHIFT+DOWN: active pane 0, selections 3 and 0; ENTER loads DELTA, the left pane's. Against the previous `commander.inc`: active 1, selections 0 and 3 (FAIL) |
-| cmd-tile-active, -enter | the same with TAB before the TILE: the TILE makes the left pane active again |
-| arrange-commander | the 16x11 tile: six rows, the status on row 8 and the second help row on row 9 |
+| cmd-tile-tab, -screen, -enter | a calendar opened after the Commander, TILE: since lf-1964 the Commander is 32x11 at (0, 1) and the calendar is below it; TAB and 3x SHIFT+DOWN: right pane active, selections 0 and 3, both panes on screen (compositor); ENTER loads DELTA from the right pane (on disk the right pane is RAM, seeded with the same files) |
+| cmd-tile-active, -screen, -enter | the same with TAB before the TILE: the right pane stays active |
+| cmd-tile-four, -screen, -enter | a calendar, ABOUT and a second calendar after the Commander, TILE: the Commander 32x11 at (0, 1); the front calendar is closed, then TAB, 3x SHIFT+DOWN and ENTER load DELTA from the right pane |
+| cmd-tile-guard | a breakpoint narrows the tiled Commander to 16 in `CmdResized`: TAB leaves the left pane active (lf-1949's guard) |
+| arrange-commander | the 32x11 tile with three other windows: six rows, both panes, the status on row 8 and the second help row on row 9 |
 | fb-cmd-largest, fb-picker-largest | a notepad behind, DELTA selected, the title dragged to row 1 and the grip to the corner: 30x22, 16 rows; the commit, the compose, SHIFT+UP and TAB: Dropped 0 at 50 and 60 Hz |
 | fb-cmd-shrink, fb-picker-shrink | 30x12 to 30x6 (picker 30x7): Dropped 0 at 50 and 60 Hz |
 | fb-picker-largest-open | [OPEN] on the 30x22 picker's last row loads DELTA into the notepad; Dropped 0 at 50 Hz, at most one at 60 |
@@ -3491,8 +3539,9 @@ was already 15.1 ms at 30x12 on 18edc69 (a probe with the same click),
 at the 60 Hz limit. Its subject therefore allows one dropped frame at
 60 Hz, as fb-click-stale does.
 
-WINDOW > TILE still makes a Commander 16 wide, the only route below the
-30-column minimum. Its rows follow the tile's height, and the blanks of
+WINDOW > TILE made a Commander 16 wide here, the only route below the
+30-column minimum; since lf-1964 it gives it a full-width cell (see
+"Arranging windows"), and what follows is the safety net. Its rows follow the tile's height, and the blanks of
 the paint routes take their widths from the layout (`CmdLineW`,
 `CmdPaneW0/1`; the picker's sizes only from 28 columns), so nothing is
 written past the edge. Before, TAB at 16 wide blanked 13 cells from
