@@ -382,7 +382,6 @@ CMDSTSZ         equ     _ram-CmdState
                 var     ClkFracAdd, 1
                 var     ClkDirty, 1
                 var     ClkLast, 2
-                var     ClkDelta, 2
                 var     ClkSetAt, 2     ; IrqCnt when the clock was last set
                 ; SETTINGS record plus one byte to detect oversized files.
                 var     SetRec, 2

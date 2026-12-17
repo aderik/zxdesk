@@ -58,16 +58,17 @@ ClkRate:
 
 ; Called once a frame. Advances by however many interrupts have
 ; happened since the last look, which is normally one.
+; IrqCnt is read once, by one instruction, so the interrupt cannot
+; come between its two bytes, and the same value goes to ClkLast: a
+; second read for ClkLast booked an interrupt between the two as seen
+; without counting it (lf-1946).
 ClkTick:
                 ld      hl,(IrqCnt)
                 ld      de,(ClkLast)
+                ld      (ClkLast),hl
                 or      a
                 sbc     hl,de
                 ret     z
-                ld      (ClkDelta),hl
-                ld      hl,(IrqCnt)
-                ld      (ClkLast),hl
-                ld      hl,(ClkDelta)
 ClkAccum:
                 ld      a,(ClkFrames)
                 inc     a
@@ -139,6 +140,12 @@ ClkService:
                 ld      a,(ClkDirty)
                 or      a
                 ret     z
+                ld      a,(MenuOpen)            ; a drop, a drag or a resize
+                ld      hl,Dragging             ; over the clock: the save-under
+                or      (hl)                    ; and the rows it painted keep,
+                ld      hl,Resizing             ; the minute is painted once it
+                or      (hl)                    ; is over (lf-1946)
+                ret     nz
                 xor     a
                 ld      (ClkDirty),a
                 ld      a,(WndCount)
