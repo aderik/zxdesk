@@ -1,6 +1,13 @@
 ; Resize in cells. Commit on release, keeping allocations out of
-; pointer-motion frames. Minimum frame is 6 x 4 cells.
+; pointer-motion frames. Minimum frame is 6 x 4 cells. A window whose
+; application says APPF_FIXED keeps its size: Resizing stays 0, so the
+; release commits nothing.
 RszStart:
+                ld      hl,(WinApp)
+                ld      de,APP_FLAGS
+                add     hl,de
+                bit     1,(hl)                  ; APPF_FIXED
+                ret     nz
                 ld      a,1
                 ld      (Resizing),a
                 ret
