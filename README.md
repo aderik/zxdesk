@@ -198,7 +198,9 @@ temporarily holds one replacement buffer before freeing the old one (up to
 ## Resizing and scrolling
 
 Drag the bottom-right grip and release to resize in cells, with a minimum
-of 6 columns by 4 rows and the desktop as the outer limit. The pointer
+of 6 columns by 4 rows and the desktop as the outer limit. The Commander
+and the picker (FILE > OPEN) have their own minimum of **30 columns by
+6 rows** (lf-1949, see "The Commander follows its height"). The pointer
 hotspot reaches column 31 and row 22 so every grip remains accessible.
 The old buffer is freed through `WndAllocBuf`; allocation failure restores
 the old dimensions and buffer size. Allocation, buffer composition and
@@ -3281,3 +3283,147 @@ in the full suite), **6,729 → 6,747**; heap **8,291 → 8,287 / 2,906 →
 test and a return, 45 cycles. crc32 of the padded ROMs: normal
 **6ad150f4**, TEST **24f3f3c2** (TestTapeHeld first in TestRun), TAPE=1 **f8ff14f1** (base dd9db94c /
 b5928469 / 814e16cf, the same three from `git archive ab93a19`).
+
+## The Commander follows its height (lf-1949)
+
+After upstream ZX Desk c01d4b1 (`CmdTop`, `commander_view_checks`), the
+Commander and the picker can be resized again. lf-1947 had fixed them at
+30x12 with `APPF_FIXED`. That flag had no other user and is gone. The
+rows are laid out from the window's height by `CmdLayout`. It runs at
+the open, a resize and a TILE and keeps the result in the window's
+state. Worked out at every key and click instead, it cost 0.12 ms and
+took the stale-row click from 15.0 to 15.4 ms at 60 Hz. I = WinH-2 is
+the last row inside the frame:
+
+- row 1 holds the device headers and the page starts on row 2;
+- the second help row is on row I: in the picker the `[OPEN]` row, which
+  is always there; in the Commander only from I = 9 on;
+- the first help row is on row I-1 from I = 10 on;
+- the status row is right above the help rows, or on row I without them.
+  The page fills the rows between it and the header, one row at the
+  least and 16 at the most (`CMDROWSMAX`, a window of 22 rows).
+
+Below 30x12 the help rows go first: down to 12 rows the page keeps its
+six rows, and below that it shrinks. The smallest picker is 30x6: one
+file row, the status and `[OPEN]`. The smallest Commander is 30x6 too,
+with two file rows and the status. **The minimum is 30 columns by 6
+rows** (`CMDW`, `CMDMINH` in `RszEnd`). Six rows hold the picker's file
+row, status and `[OPEN]`. Thirty columns hold two panes of 13 cells for
+names of up to 12 characters, with the picker's size at column 22. A
+narrower Commander would cut the second pane and the names. A window
+that the minimum would push past the right edge moves left, as one past
+the bottom moves up.
+
+`CmdTop` works as upstream: the page starts at the first file until the
+selection is past its rows. From then on it starts where the selection
+sits on the last row (`CmdTopFor`: top = max(0, selection - rows + 1)).
+SHIFT+UP and SHIFT+DOWN, a click on a row and a resize all keep to that
+rule. After a resize or a TILE, `CmdResized` sets both panes' tops from
+their selections and reads the pages again. So the selection is always
+on a visible, inverted row, and ENTER, C and D act on the file shown.
+One visible effect: a click on a row above the last one, with the page
+scrolled, moves the page so that the clicked file is on the last row,
+as upstream does.
+
+The cache rules stay: the page is read again when its top moves,
+`CmdRowStale` checks the rows of a move, each pane has its own page, and
+the selection is an index. The pages moved out of the window's state
+into a heap block of the window's, freed with it by owner. The block
+holds the rows the window shows, 15 bytes a row per pane: one pane in
+the picker and two in the Commander, 180 bytes at 30x12 (as the state
+had) and 480 at 30x22. `CmdCacheFit` reallocates it at every resize and
+TILE, freeing first. If the larger block does not fit, the old size
+comes back and the page keeps that many rows, with the status and help
+rows still at the bottom. Sized for the highest window in every
+Commander, four Commanders no longer fitted the 3,051-byte heap beside
+a disk ROM (cmd-window-full on Roms_MSX1 + Roms_Disk). Kept in the
+state, the pages would have been copied at every select and save of
+the window. A page of more
+than six rows is not painted row by row when its top moves. The window
+is recomposed the next frame instead (`CmdDone`), because sixteen
+painted rows plus the read do not fit a 60 Hz frame.
+
+Two frame fixes came with the largest window:
+
+- A grow where the window stood (neither side smaller, not moved)
+  uncovers nothing. `RszEnd` now marks its rows without the desktop, as
+  `WndOpen` does. At 30x22 the desktop was 5.1 ms of a 16.5 ms frame,
+  and a frame dropped at 60 Hz.
+- TAB paints the help row only when its text changes (a tape in one pane
+  only). The row had widened the blit to rows 1-20 at 30x22: 15.8 ms.
+  At 30x12 fb-tab went from 11.9 to 8.0 ms.
+
+`CmdPicked` also tries the selection's own index first, because names
+are unique on a device, and walks from the first file only when the name
+is not there. `CmdPaintRows` finds the pane's column once rather than
+once per row, which saves 23 us a row. Together these keep the routes
+of the existing fb subjects at or under their times on 18edc69.
+
+| subject | asserts |
+|---|---|
+| browse-shrink, -size | the picker over ALPHA..DELTA, selection on DELTA, grip to 30x7: two file rows, GAMMA and DELTA, DELTA inverted, the status, [OPEN] on screen row 8 (compositor); rows 2, top 2 |
+| browse-shrink-enter, -button | ENTER and a click on [OPEN] there load DELTA |
+| browse-shrink-up, -click | SHIFT+UP, and a click on GAMMA: BETA and GAMMA, GAMMA inverted |
+| browse-grow, -size, -enter, -button | from 30x7 to 30x20: 14 rows, all four files, DELTA inverted, both help rows; ENTER and [OPEN] (row 21) load DELTA |
+| browse-least, -size | the grip to 8x2 stops at 30x6: DELTA alone, inverted, top 3 |
+| cmd-shrink, -size, -enter, -tab | VIEW > COMMANDER, DELTA, 30x6: two rows, no help, DELTA inverted; ENTER loads DELTA; TAB swaps the panes there |
+| cmd-grow, -size, -enter | to 30x20: 14 rows, both help rows, DELTA inverted; ENTER loads DELTA |
+| cmd-narrow | the grip to 10 columns: the Commander stays 30x12 |
+| cmd-tile-tab, -enter | a calendar opened after the Commander, TILE: the Commander 16 wide at column 16; TAB, 3x SHIFT+DOWN: active pane 0, selections 3 and 0; ENTER loads DELTA, the left pane's. Against the previous `commander.inc`: active 1, selections 0 and 3 (FAIL) |
+| cmd-tile-active, -enter | the same with TAB before the TILE: the TILE makes the left pane active again |
+| arrange-commander | the 16x11 tile: six rows, the status on row 8 and the second help row on row 9 |
+| fb-cmd-largest, fb-picker-largest | a notepad behind, DELTA selected, the title dragged to row 1 and the grip to the corner: 30x22, 16 rows; the commit, the compose, SHIFT+UP and TAB: Dropped 0 at 50 and 60 Hz |
+| fb-cmd-shrink, fb-picker-shrink | 30x12 to 30x6 (picker 30x7): Dropped 0 at 50 and 60 Hz |
+| fb-picker-largest-open | [OPEN] on the 30x22 picker's last row loads DELTA into the notepad; Dropped 0 at 50 Hz, at most one at 60 |
+
+They replace lf-1947's browse-shrink and cmd-shrink subjects, which
+asserted the fixed 30x12.
+
+Frames at 60 Hz (C-BIOS JP, the longest frame from the mark, Dropped 0
+for all of them):
+
+| subject | 18edc69 | this change |
+|---|---|---|
+| fb-cmd-largest, fb-picker-largest | (fixed size) | 12.3 ms: the compose of 30x22; the blit frame after it is 11.5 ms without the desktop |
+| fb-cmd-shrink | (fixed size) | 9.7 ms |
+| fb-picker-shrink | (fixed size) | 10.0 ms |
+| fb-picker-largest-open | (fixed size) | 15.1 ms |
+| fb-click-stale | 15.0 ms | 14.9 ms |
+| fb-click-gone | 14.1 ms | 14.0 ms |
+| fb-click-row | 9.0 ms | 9.1 ms |
+| fb-tab | 11.9 ms | 7.9 ms |
+| fb-open | 13.7 ms | 13.8 ms |
+| fb-cmd-enter | 10.4 ms | 10.4 ms |
+
+fb-picker-largest-open is fb-open's load route: picked, closed and
+loaded in the click's frame. With DELTA, the fourth file, that frame
+was already 15.1 ms at 30x12 on 18edc69 (a probe with the same click),
+at the 60 Hz limit. Its subject therefore allows one dropped frame at
+60 Hz, as fb-click-stale does.
+
+WINDOW > TILE still makes a Commander 16 wide, the only route below the
+30-column minimum. Its rows follow the tile's height, and the blanks of
+the paint routes take their widths from the layout (`CmdLineW`,
+`CmdPaneW0/1`; the picker's sizes only from 28 columns), so nothing is
+written past the edge. Before, TAB at 16 wide blanked 13 cells from
+column 16 and the help row 28 cells, past the buffer's end. The second
+pane is out of view there, so it cannot be made active: TAB and RIGHT
+do nothing while `CmdPaneW1` is 0, and a TILE that leaves the
+Commander on its second pane makes the first one active
+(`CmdResized`). ENTER, C and D therefore act on the inverted row in
+view. Before this (review of lf-1949), TAB made the hidden pane active,
+and SHIFT+DOWN and ENTER loaded a file shown nowhere.
+
+Budget, base 18edc69 → this change (the last byte before `NsanTab`'s $FF
+pad): normal ROM **29,084 → 29,631 bytes (+547)**, TEST **30,938 →
+31,485 (+547)**. Static RAM ($C000-$F37F) **4,014 → 3,852 (-162)**:
+the state (`CMDSTSZ`) goes from 204 to 37 bytes. The two 90-byte pages
+leave it, and the two page pointers (4), the block's rows (1) and the
+layout (8) come in. `RszWasXY`/`RszWasWH` (4) and `CmdCacheOld` (1)
+are outside the state. The heap grows by the same 162 bytes, **8,274 →
+8,436 / 2,889 → 3,051** with a disk ROM. Per open window, the page
+block plus its 4-byte header less the 167 bytes of state: a Commander
+at 30x12 **+17** heap bytes (180 + 4 - 167), at 30x22 **+317**; a picker
+at 30x12 **-73**, at 30x22 **+77**. The window buffer of a grown Commander is W×H as for
+every window: 660 bytes at 30x22.
+

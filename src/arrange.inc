@@ -100,6 +100,8 @@ ArtAllocated:
                 ld      (WinOldY),a
                 xor     a
                 ld      (WinMoved),a
+                call    RszIsCmd                ; its rows follow the tile's
+                call    z,CmdResized            ; height, as a resize's (lf-1949)
 ArtNext:
                 ld      hl,(ArrTab)
                 ld      de,4

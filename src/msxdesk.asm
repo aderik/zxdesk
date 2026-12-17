@@ -237,6 +237,8 @@ _ram            defl    _ram+size
                 var     Resizing, 1     ; 0 idle, 1 held, 3 allocated: compose next
                                         ; frame, 2 composed: blit next frame
                 var     RszSlot, 1      ; the slot RszEnd resized (Resizing 2, 3)
+                var     RszWasXY, 2     ; the frame before the release, X Y
+                var     RszWasWH, 2     ; and W H (lf-1949)
                 var     ScrFirst, 1
                 var     ScrShow, 1
                 var     ScrThumb, 1
@@ -349,10 +351,22 @@ NOTESTSZ        equ     _ram-NoteState
                 var     CmdPending, 1
                 var     CmdPrnWas, 1    ; the device a PRN pane had before P
                 var     CmdDeleteName, 13
-                var     CmdCache0, CMDCACHE
-                var     CmdCache1, CMDCACHE
+                var     CmdCacheB, 2    ; the pages, a heap block of the window's (lf-1949)
+                var     CmdCacheB1, 2   ; the second pane's in it
+                var     CmdCacheRows, 1 ; rows a pane the block holds
+                ; the window's layout from its size, set at the open, a
+                ; resize and a TILE (CmdLayout)
+                var     CmdRowsN, 1     ; file rows on a page
+                var     CmdStatRow, 1   ; the status row, after them
+                var     CmdHelp1Row, 1  ; the help rows, 0 for none
+                var     CmdHelp2Row, 1  ; in the picker [OPEN]'s, always there
+                var     CmdLineW, 1     ; cells a row blanks from column 1, 28 inside the frame
+                var     CmdPaneW0, 1    ; and a pane's from its column, 13 inside it
+                var     CmdPaneW1, 1
+                var     CmdSizes, 1     ; the picker's sizes fit: column 26 inside it
 CMDSTSZ         equ     _ram-CmdState
                 var     CmdPane, 1
+                var     CmdCacheOld, 1  ; CmdCacheRows before a resize, 0 at the open
                 var     CmdCacheP, 2
                 var     CmdIndex, 1
                 var     CmdLeft, 1
