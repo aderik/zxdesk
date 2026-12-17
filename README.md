@@ -241,10 +241,11 @@ of static RAM.
 
 **MSX DESK > SETTINGS** edits pointer ramp (SLOW/MED/FAST), mouse Y
 inversion (OFF/ON), application storage (RAM/DISK), SOUND (OFF/ON),
-KEY PTR (OFF/ON), LATTICE (NONE/DOTS/GRID) and WRAP (OFF/ON, the
-notepad's word wrap, see "Word wrap"). LATTICE defaults to
-DOTS; it updates the desktop and menu rule patterns in all three screen
-banks without changing name-table cells. KEY PTR defaults to ON: cursor
+KEY PTR (OFF/ON), DESKTOP (NONE/DOTS/GRID/IMG, called LATTICE before
+lf-1948) and WRAP (OFF/ON, the notepad's word wrap, see "Word wrap").
+DESKTOP defaults to DOTS; NONE, DOTS and GRID update the desktop and
+menu rule patterns in all three screen banks without changing name-table
+cells, IMG puts the picture on DOTS (see "Desktop picture"). KEY PTR defaults to ON: cursor
 keys move the pointer
 unless SHIFT is held. OFF disables cursor pointer movement and clears its
 acceleration counters; the mouse and CTRL button remain active. DISK is offered
@@ -258,12 +259,15 @@ SAVE opens the existing error dialogue. Each window keeps its own row focus.
 `SetLoad` then `SetApply`. The record is 27 bytes, `4D 06 rr yy bb ss kk ll`
 followed by the six desktop icons at three bytes each and the WRAP byte: MSX
 magic, format version, ramp, Y inversion, storage id (1 RAM, 2 tape with
-`TAPE=1`, 5 disk), sound and key pointer (both 0 OFF, 1 ON), lattice (0 NONE, 1 DOTS,
-2 GRID), then for each icon present (0/1), cell column and cell row
+`TAPE=1`, 5 disk), sound and key pointer (both 0 OFF, 1 ON), desktop (0 NONE, 1 DOTS,
+2 GRID, 3 IMAGE), then for each icon present (0/1), cell column and cell row
 (see "Desktop shortcuts"), then word wrap (0 OFF, 1 ON).
 The MSX magic is distinct from ZX settings. Defaults are ramp 1,
 inversion 0, sound 1, key pointer 1, lattice 1, the detected boot backend
-and the six icons down the left. Missing
+and the six icons down the left. IMAGE is a fourth value of the existing
+desktop byte, not a new field, so it needed no new SETVERSION: a version 6
+record with a 3 there is still a valid version 6 record, and a ROM from
+before lf-1948 reading it clamps the byte to DOTS. Missing
 files, I/O failures, incorrect magic/version and incorrect lengths give defaults. Version 1
 five-byte records migrate with sound and key pointer ON; version 2 six-byte
 records retain sound and migrate with key pointer ON; version 3 seven-byte
@@ -1752,8 +1756,24 @@ close box. The desktop icons take $88-$97, four tiles a shape for the
 four shapes (document, clock, calendar, drawer), copied by LoadTiles
 right after the frame tiles and given the text colours by the colour
 table's fill; they are the first free codes after the chrome. $98-$9F
-and $00-$1F are still free (counted: nothing paints a code below $20,
-and the inverted bank starts at $A0). Sprites are 16x16 (VDP R1 $E2; CHGMOD leaves 8x8).
+and $00-$1F were still free (counted: nothing paints a code below $20,
+and the inverted bank starts at $A0). Since lf-1549 (the grey letters) and lf-1948 the
+pattern numbers of each third are shared out like this:
+
+| codes | user |
+|---|---|
+| $00 | free, kept unused: a zeroed buffer must not show a piece of anything |
+| $01-$0B | `T_DIM`: the grey EDIT letters, `DimLetters` (`LoadDim`) |
+| $0C-$1F, $98-$9F | `WALLCODES`: the desktop picture (`LoadWall`, `mkwall.py`), 28 a third |
+| $20-$7F | the BIOS font |
+| $80-$87 | lattice, rule, window edges, corners, close box (`Tiles`) |
+| $88-$97 | the desktop icons (`T_ICON`, `DskShapes`) |
+| $A0-$FF | the inverted font |
+
+The pointer sprite is in the sprite pattern table at $3800, not in the
+pattern table, and the PRINT dialogue and the file picker use the font:
+neither takes a pattern number. `wall-codes` asserts that the picture's
+codes are within `WALLCODES` and touch none of the others. Sprites are 16x16 (VDP R1 $E2; CHGMOD leaves 8x8).
 
 The stack is set from HIMEM at startup ($F380 without a disk ROM): the BIOS called the cartridge on
 its own stack, and C-BIOS and a real BIOS need not agree where that
@@ -1771,6 +1791,76 @@ strobe sequence that an interrupt handler touching PSG register 15
 would shuffle, and the per-frame clamp is 64 as on the ZX: at 16, a
 fast host move of 100 pixels lost 34 of its 50 counts (`ptr-fast`
 asserts (170, 120) for +100, +60).
+
+## Desktop picture
+
+**SETTINGS > DESKTOP [IMG ]** shows a picture in the middle of the
+desktop, behind the windows (lf-1948, after upstream ZX Desk 00ea6ac,
+where a 128K Spectrum shows a 1-bit band out of RAM bank 1). Screen 2
+has no room for a bitmap: the picture is a block of cells in the free
+pattern numbers, 28 a third ($0C-$1F and $98-$9F, see "Screen model"),
+each pattern row with two colours of its own. The patterns and colours
+go into VRAM at boot (`LoadWall`) and stay there, the name map is in
+ROM, so the picture needs no RAM bank and works on a 32K MSX1 without a
+mapper. Desktop cells outside it show the DOTS lattice; a cell of the
+picture that is transparent in the PNG shows the lattice too. The icons
+are painted over the picture.
+
+The placeholder is a simple MSX DESK logo (`art/wall.png`, 16x8 cells at
+(8, 8), 14 patterns in the middle third). `./mkwall.py [png] [inc]
+[preview]` turns a PNG into `src/wall.inc` and writes
+`build/wall-preview.png`, the screen as the MSX shows it. The picture's
+sides must be multiples of 8 pixels and at most 32x22 cells; it is
+centred on the desktop. Pixels are mapped to the TMS9918 palette; a
+pattern row with more than two colours keeps its two most frequent and
+is reported. Equal cells share a code; when the rows of one third need
+more than 28 different cells the tool refuses ("too many unique cells")
+and writes nothing. The only limit on size is that one: the data is the
+map (W x H bytes) plus 16 bytes a pattern and 3 a run, at most
+32x22 + 3x(28x16 + 6) = 2,066 bytes; the placeholder's is 356.
+
+The repaint is the existing desktop path. `DrawDesktopRows` ends with a
+jump through `DeskJump`, three bytes of RAM that `SetApplyLattice`
+points at `DskPaintRows` for NONE, DOTS and GRID, and at `WallPaint` for
+IMAGE, the way upstream patches the lattice fill's first instruction.
+`WallPaint` copies the picture's rows within the pending range over the
+lattice (an LDIR a row) and goes on to the icons, so every move, close,
+resize, icon drag or menu that repaints the desktop puts the right cells
+of the picture back. Without IMAGE the jump through RAM is the only
+difference: 10 T states (2.8 us) a desktop repaint, nothing a row. When
+the jump changes, `SetApplyLattice` marks the picture's rows for a
+repaint, under the windows.
+
+Measured with `./test.sh --wall` (C-BIOS, EU and JP alike, emulated
+time): `WallPaint` 633 us for 4 of the picture's rows, 750, 866, 983 and
+1,103 us for 8, about 117 us a row plus 165 us. A notepad dragged a
+cell a step across the picture and closed, then the calendar dragged and
+closed: the heaviest repaint frame 9,909 us with IMAGE against 8,806 us
+for the same route on DOTS, Dropped 0 at 60 Hz. The frame of the switch
+to IMAGE in SETTINGS (rows 6-17 repainted with the window) is 12,125 us.
+
+| subject | what is checked |
+|---|---|
+| wall-tool | `src/wall.inc` is byte for byte what `mkwall.py` makes of `art/wall.png`; the ROM's `WallMap` and `WallRuns` are its bytes; the preview is 256x192 |
+| wall-codes | the picture's codes are `WALLCODES`, none of `T_DIM`'s, the font's, the tiles' or the icons' |
+| wall-refuse | a 128x64 noise PNG: exit 1, "too many unique cells", no output |
+| wall-boot | `LoadWall`'s patterns and colours in VRAM, the desktop DOTS as before (crc32 bda22fd6), `DeskJump` at `DskPaintRows` |
+| wall-on, wall-on-open | DESKTOP to IMG by the keyboard, closed: name table the oracle with the picture (crc32 5f671e58), PGT and CT as at boot; open, SETTINGS over it with `[IMG ]` |
+| wall-move, wall-close | a calendar dragged over the picture to (5, 9) and closed: the compositor's screen, then wall-on's crc32 again |
+| wall-icon | the NOTEPAD icon dragged onto the picture lies over it |
+| wall-save, wall-reload, wall-boot-saved | SAVE writes `4D 06 .. 03 ..`; DOTS applied, the record cleared, `SetLoad` + `SetApply` bring IMAGE and the picture back (carry clear); on disk a boot with that file shows it |
+| wall-dots | IMAGE, NONE, DOTS: the boot desktop's crc32 and VRAM |
+| fb-wall-drag, -dots | the frame route above with IMAGE and with DOTS: screen, Dropped 0, `WallPaint` cost by rows |
+
+The lattice subjects now go round four values (GRID, IMAGE, NONE, DOTS),
+and `lattice-pattern-*-3` asserts that IMAGE changes exactly the
+picture's cells where the desktop shows.
+
+Budget against 9d55fb5: **+550 ROM bytes** (code before NsanTab's pad
+29,631 to 30,181; TEST 31,485 to 32,035, which leaves the TEST build 256
+bytes at the page-aligned end), of them 356 the picture's data;
+**+3 static RAM bytes** (`DeskJump`, 3,855), heap **-3** (8,433 / 3,048
+with a disk ROM). No heap block, no RAM bank.
 
 ## Unsaved-work dialogues
 

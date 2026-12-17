@@ -1296,8 +1296,9 @@ DdTile:
                 inc     b
                 jr      DdLoop
 DdDone:
-                jp      DskPaintRows            ; the icons' rows in the range,
-                                                ; under the windows that follow
+                jp      DeskJump                ; the icons' rows in the range,
+                                                ; under the windows that follow,
+                                                ; after the picture's for IMAGE
 
 ; The whole desktop, for InitScreen.
 DrawDesktop:

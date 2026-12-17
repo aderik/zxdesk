@@ -410,6 +410,9 @@ CMDSTSZ         equ     _ram-CmdState
                 var     SetExtra, 1
                 var     SetDevice, 1
                 var     SetHandle, 1
+                ; DrawDesktopRows' last step, a JP that SetApplyLattice
+                ; points at DskPaintRows or, for IMAGE, WallPaint
+                var     DeskJump, 3
                 var     AccelPtr, 2
                 var     SetRow, 1
                 ; desktop icons: the slot being worked on, the drag
@@ -567,6 +570,7 @@ Start:
                 call    LoadTiles
                 call    LoadColours
                 call    LoadDim
+                call    LoadWall
                 call    LoadSprite
                 ; The desktop is painted after SetLoad: the icons on it
                 ; come out of the SETTINGS record. The display is still off.
@@ -1566,6 +1570,7 @@ SatInit:        defb    89,120,0,C_POINTER      ; y-1, x, pattern, colour
                 include "shortcut.inc"
                 include "bank.inc"
                 include "desktop.inc"
+                include "wall.inc"
                 include "dsksetup.inc"
                 include "test.inc"
 

@@ -17,6 +17,8 @@ import sys
 import time
 import zlib
 
+import mkwall
+
 ROOT = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(ROOT, "src", "msxdesk.asm")
 BUILD = os.path.join(ROOT, "build")
@@ -325,13 +327,37 @@ def paint_icons(nt, table=None):
     return bytes(nt)
 
 
-def expected_nt(table=None):
+_WALL = []
+
+
+def wall_pic():
+    """The desktop picture as mkwall.py converts art/wall.png: the
+    oracle's own copy of what src/wall.inc should hold (lf-1948)."""
+    if not _WALL:
+        _WALL.append(mkwall.make(os.path.join(ROOT, "art", "wall.png")))
+    return _WALL[0]
+
+
+def paint_wall(nt):
+    """SETTINGS DESKTOP IMAGE: the picture's codes over the lattice,
+    under the icons, as WallPaint lays them."""
+    w = wall_pic()
+    nt = bytearray(nt)
+    for r in range(w["h"]):
+        at = (w["y"] + r) * COLS + w["x"]
+        nt[at:at + w["w"]] = w["map"][r * w["w"]:(r + 1) * w["w"]]
+    return bytes(nt)
+
+
+def expected_nt(table=None, wall=False):
     """The screen the ROM paints, built here from the same layout rules:
-    the bar, the rule, the lattice with the icons on it, the status band."""
+    the bar, the rule, the lattice with the icons on it, the status band;
+    with `wall` the picture between the lattice and the icons."""
     bar = bytearray(b" " * COLS)
     bar[0:32] = b"MSX DESK  FILE  EDIT  VIEW  HELP"
     rows = [bytes(bar), bytes([0x81]) * COLS] + [bytes([0x80]) * COLS] * 21 + [bytes([0xA0]) * COLS]
-    return paint_icons(b"".join(rows), table)
+    nt = b"".join(rows)
+    return paint_icons(paint_wall(nt) if wall else nt, table)
 
 
 def ramp(frames):
@@ -2200,7 +2226,7 @@ def sound_checks(syms, fails):
               f"debug set_bp {syms['MainLoop']} {{}} {{if {{[info exists ::framestart]}} {{note \"frame us [expr {{round(([machine_info time] - $::framestart) * 1000000)}}]\"}}}}")
     menu = Run(syms, opened + [(5, observe + "; " + timing)] + opened, "sound-menu-settings")
     lines = [(i + 1, 1, label, False) for i, label in enumerate(
-        (b"POINTER RAMP", b"MOUSE Y INVERT", b"BACKEND", b"SOUND", b"KEY PTR", b"LATTICE", b"WRAP"))]
+        (b"POINTER RAMP", b"MOUSE Y INVERT", b"BACKEND", b"SOUND", b"KEY PTR", b"DESKTOP", b"WRAP"))]
     lines += [(i + 1, 16, label, i == 0) for i, label in enumerate(
         (b"[MED ]", b"[OFF ]", b"[DISK]" if EXT else b"[RAM ]",
          b"[ON  ]", b"[ON  ]", b"[DOTS]", b"[ON  ]", b"[SAVE]", b"[DONE]"))]
@@ -2265,11 +2291,19 @@ def lattice_checks(syms, fails):
         return [(5, f"debug write memory {syms['PtrX']} {x}; debug write memory {syms['PtrY']} {y}"),
                 (5, "key_down 6 2"), (5, "key_up 6 2")]
     opened = press(20, 4) + press(30, 20)
-    patterns = (bytes(8), bytes((0xaa, 0x55) * 4), bytes((0xff, 0x55) * 4))
+    patterns = (bytes(8), bytes((0xaa, 0x55) * 4), bytes((0xff, 0x55) * 4), bytes((0xaa, 0x55) * 4))
+    w = wall_pic()
     for windows in range(3):
         base = opened * windows + [(10, "")]
         before = Run(syms, base, f"lattice-before-{windows}")
-        for value in (0, 1, 2, 255):
+        # IMAGE (3) changes cells: the picture's, where the desktop shows
+        want_wall = bytearray(before.nt())
+        for r in range(w["h"]):
+            for c in range(w["w"]):
+                at = (w["y"] + r) * COLS + w["x"] + c
+                if want_wall[at] == 0x80:
+                    want_wall[at] = w["map"][r * w["w"] + c]
+        for value in (0, 1, 2, 3, 255):
             # A one-shot breakpoint calls the actual ROM routine, then resumes.
             scratch = syms['CmdBuf']
             target = syms['SetApplyLattice']
@@ -2279,7 +2313,7 @@ def lattice_checks(syms, fails):
                       f"debug write_block memory {scratch} [binary format H* {code.hex()}]; "
                       f"set ::latticebp [debug set_bp {resume} {{}} {{debug remove_bp $::latticebp; reg PC {scratch}}}]")
             r = Run(syms, base + [(5, inject), (10, "")], f"lattice-pattern-{windows}-{value}")
-            pattern = patterns[value if value < 3 else 1]
+            pattern = patterns[value if value < 4 else 1]
             expected = bytearray(before.vram)
             for bank in (0, 0x800, 0x1000):
                 start = bank + 0x80 * 8
@@ -2287,8 +2321,14 @@ def lattice_checks(syms, fails):
             check(fails, f"lattice-pattern-{windows}-{value}",
                   all(r.vram[bank+0x400:bank+0x800] == expected[bank+0x400:bank+0x800]
                       for bank in (0, 0x800, 0x1000))
-                  and r.peek("SetLattice") == (value if value < 3 else 1),
+                  and r.peek("SetLattice") == (value if value < 4 else 1),
                   "eight lattice and eight rule bytes in all banks; adjacent tiles unchanged")
+            if value == 3:
+                check(fails, f"lattice-nt-{windows}-{value}",
+                      r.nt() == bytes(want_wall) and r.bytes("ShadowNT", 768) == bytes(want_wall),
+                      f"{windows} windows: the picture where the desktop shows, crc32 {zlib.crc32(r.nt()):08x}"
+                      f"/{zlib.crc32(bytes(want_wall)):08x}")
+                continue
             check(fails, f"lattice-nt-{windows}-{value}",
                   r.nt() == before.nt() and r.bytes("ShadowNT", 768) == before.bytes("ShadowNT", 768),
                   f"{windows} windows: unchanged name-table crc32 {zlib.crc32(r.nt()):08x}")
@@ -2316,10 +2356,10 @@ def settings_checks(syms, fails):
         buttons = [labels[speed], b"[ON  ]" if inv else b"[OFF ]",
                    {5: b"[DISK]", 4: b"[BANK]"}.get(device, b"[RAM ]"),
                    b"[ON  ]" if sound else b"[OFF ]", b"[ON  ]" if keyptr else b"[OFF ]",
-                   (b"[NONE]", b"[DOTS]", b"[GRID]")[lattice], b"[ON  ]" if wrap else b"[OFF ]",
+                   (b"[NONE]", b"[DOTS]", b"[GRID]", b"[IMG ]")[lattice], b"[ON  ]" if wrap else b"[OFF ]",
                    b"[SAVE]", b"[DONE]"]
         lines = [(i + 1, 1, label, False) for i, label in enumerate(
-            (b"POINTER RAMP", b"MOUSE Y INVERT", b"BACKEND", b"SOUND", b"KEY PTR", b"LATTICE", b"WRAP"))]
+            (b"POINTER RAMP", b"MOUSE Y INVERT", b"BACKEND", b"SOUND", b"KEY PTR", b"DESKTOP", b"WRAP"))]
         lines += [(i + 1, 16, label, i == focus) for i, label in enumerate(buttons)]
         if device == 4:                 # the bank's size follows the label
             lines.append((3, 9, f"{kb} KB".encode(), False))
@@ -2328,8 +2368,8 @@ def settings_checks(syms, fails):
     def verify(steps, name, speed, inv, device, focus, closed=False, sound=1, keyptr=1, lattice=1, wrap=1):
         r = Run(syms, steps + [(10, "")], name)
         lines = lines_for(speed, inv, device, focus, sound, keyptr, lattice, wrap, kb=bank_kb(r))
-        want = compose(expected_nt(), [] if closed else [(6, 6, 24, SET_H, b"SETTINGS", lines)])
-        pattern = (bytes(8), bytes((0xaa, 0x55) * 4), bytes((0xff, 0x55) * 4))[lattice]
+        want = compose(expected_nt(wall=lattice == 3), [] if closed else [(6, 6, 24, SET_H, b"SETTINGS", lines)])
+        pattern = (bytes(8), bytes((0xaa, 0x55) * 4), bytes((0xff, 0x55) * 4), bytes((0xaa, 0x55) * 4))[lattice]
         tiles = pattern + b"\xff" + pattern[1:]
         check(fails, name, zlib.crc32(r.nt()) == zlib.crc32(want)
               and all(r.vram[bank+0x400:bank+0x410] == tiles for bank in (0, 0x800, 0x1000))
@@ -2456,17 +2496,18 @@ def settings_checks(syms, fails):
           "SAVE persists KEY PTR OFF")
     reload = (clear + f"; debug write_block memory {scratch} [binary format H* {code.hex()}]; "
               f"debug set_bp {syms['SetKey']} {{}} {{reg PC {scratch}}}")
-    # LATTICE cycles through all values in both directions, by real mouse/key input.
+    # DESKTOP (LATTICE before lf-1948) cycles through all four values in
+    # both directions, by real mouse/key input: GRID, IMAGE, NONE, DOTS.
     for control in ("mouse", "key"):
         base = [(5, "plug joyporta mouse")] + opened
         if control == "key":
             base += tap(7, 8) * 5
-        for n, value in enumerate((2, 0, 1)):
+        for n, value in enumerate((2, 3, 0, 1)):
             base += click(5) if control == "mouse" else tap(8, 128, True)
             verify(base, f"lattice-{control}-{n}", 1, 0, backend, 5, lattice=value)
         if control == "key":
             verify(base + tap(8, 16, True) * 2, "lattice-key-left-wrap",
-                   1, 0, backend, 5, lattice=2)
+                   1, 0, backend, 5, lattice=3)
     lattice_save = opened + tap(7, 8) * 5 + tap(7, 128) + tap(7, 8) * 2 + tap(7, 128)
     r = verify(lattice_save, "lattice-save", 1, 0, backend, 7, lattice=2)
     check(fails, "lattice-file", file_bytes(r) == set_record(1, 0, backend, lattice=2),
@@ -6127,6 +6168,201 @@ def clock_checks(syms, fails):
           f"Dropped {r.peek('Dropped', 2)}")
 
 
+def wall_checks(syms, fails):
+    """SETTINGS DESKTOP IMAGE (lf-1948): the picture behind the windows.
+    mkwall.py's output against the ROM and VRAM, the free pattern numbers
+    against every other user, IMAGE by the SETTINGS window, a window
+    moved over the picture and closed, SAVE and SetLoad, back to DOTS,
+    and the frame budget of drags and closes over the picture."""
+    print("wall:")
+    import re
+    w = wall_pic()
+    rom = open(ROM, "rb").read()
+    backend = 5 if EXT else 1
+    # the tool: src/wall.inc is what mkwall.py makes of art/wall.png, the
+    # ROM holds those bytes, and every code is a free one
+    inc = os.path.join(BUILD, "wall-check.inc")
+    prev = os.path.join(BUILD, "wall-preview.png")
+    mkwall.make(os.path.join(ROOT, "art", "wall.png"), inc, prev)
+    same = open(inc).read() == open(os.path.join(ROOT, "src", "wall.inc")).read()
+    runs = mkwall.run_bytes(w)
+    in_rom = (rom[syms["WallMap"] - ROMBASE:syms["WallMap"] - ROMBASE + len(w["map"])] == w["map"]
+              and rom[syms["WallRuns"] - ROMBASE:syms["WALLRUNSEND"] - ROMBASE] == runs)
+    pw, ph, _ = mkwall.read_png(prev)
+    check(fails, "wall-tool", same and in_rom and (syms["WALLX"], syms["WALLY"], syms["WALLW"], syms["WALLH"])
+          == (w["x"], w["y"], w["w"], w["h"]) and (pw, ph) == (256, 192),
+          f"src/wall.inc {'is' if same else 'is NOT'} mkwall.py's output; {w['w']}x{w['h']} cells at "
+          f"({w['x']}, {w['y']}), map + runs {len(w['map']) + len(runs)} ROM bytes; preview {pw}x{ph}")
+    used = {code for entries in w["thirds"].values() for code, _, _ in entries}
+    others = (set(range(syms["T_DIM"], syms["T_DIM"] + syms["DIMCOUNT"]))        # the grey EDIT letters
+              | set(range(0x20, 0x80)) | set(range(0xA0, 0x100))                 # the font, twice
+              | set(range(syms["T_LATTICE"], syms["T_ICON"] + 4 * 4))           # lattice, rule, frame, icons
+              | {0})
+    mapped = {c for c in w["map"] if c != 0x80}
+    check(fails, "wall-codes", used <= set(mkwall.WALLCODES) and mapped == used and not used & others
+          and syms["T_ICON"] + 16 == 0x98 and syms["T_DIM"] + syms["DIMCOUNT"] == 0x0C,
+          f"{len(used)} codes {min(used):#04x}-{max(used):#04x} of {len(mkwall.WALLCODES)} free a third "
+          f"($0C-$1F, $98-$9F); none of T_DIM $01-$0B, font, tiles $80-$87, icons $88-$97")
+    # too many unique cells: refused with a message, no output
+    import random
+    rnd = random.Random(1948)
+    noisy = [[(rnd.choice((0, 255)),) * 3 + (255,) for _ in range(128)] for _ in range(64)]
+    busy = os.path.join(BUILD, "wall-busy.png")
+    mkwall.write_png(busy, 128, 64, noisy)
+    out = subprocess.run([sys.executable, os.path.join(ROOT, "mkwall.py"), busy,
+                          os.path.join(BUILD, "wall-busy.inc"), os.path.join(BUILD, "wall-busy-preview.png")],
+                         capture_output=True, text=True)
+    check(fails, "wall-refuse", out.returncode == 1 and "too many unique cells" in out.stderr
+          and not os.path.exists(os.path.join(BUILD, "wall-busy.inc")),
+          f"rc {out.returncode}: {out.stderr.strip()}")
+
+    s = wrap_steps(syms)
+    click, tap, esc, enter = s.click, s.tap, s.esc, s.enter
+    tab = tap(7, 8)
+    image = s.init + s.settings + tab * 5 + enter * 2           # DOTS, GRID, IMAGE
+    image_closed = image + esc
+    def vram_parts(r):
+        return r.vram[PGT:PGT + 0x1800], r.vram[0x2000:0x3800]
+    def slots_ok(r):
+        return all(r.vram[PGT + t * 0x800 + c * 8:PGT + t * 0x800 + c * 8 + 8] == pat
+                   and r.vram[0x2000 + t * 0x800 + c * 8:0x2000 + t * 0x800 + c * 8 + 8] == col
+                   for t, entries in w["thirds"].items() for c, pat, col in entries)
+    timing = s.timing
+    def frames(r):
+        return max(map(int, re.findall(r"frame us (\d+)", r.log)))
+
+    # boot: the picture's patterns and colours are in VRAM, nothing shows them
+    boot = Run(syms, s.init + [(10, "")], "wall-boot")
+    pgt0, ct0 = vram_parts(boot)
+    check(fails, "wall-boot", slots_ok(boot) and boot.nt() == expected_nt() and boot.peek("SetLattice") == 1
+          and boot.peek("DeskJump", 3) == 0xC3 + (syms["DskPaintRows"] << 8),
+          f"LoadWall: {len(used)} patterns and colours in third(s) {sorted(w['thirds'])}; desktop DOTS, "
+          f"crc32 {zlib.crc32(boot.nt()):08x}; DeskJump -> DskPaintRows")
+    # IMAGE by the SETTINGS window, then closed: NT, PGT and CT
+    r = Run(syms, image_closed + [(10, "")], "wall-on")
+    want = expected_nt(wall=True)
+    pgt, ct = vram_parts(r)
+    check(fails, "wall-on", r.peek("SetLattice") == 3 and r.peek("WndCount") == 0 and r.nt() == want
+          and pgt == pgt0 and ct == ct0 and slots_ok(r)
+          and r.peek("DeskJump", 3) == 0xC3 + (syms["WallPaint"] << 8),
+          f"NT crc32 {zlib.crc32(r.nt()):08x}/{zlib.crc32(want):08x}, PGT {zlib.crc32(pgt):08x}/{zlib.crc32(pgt0):08x}, "
+          f"CT {zlib.crc32(ct):08x}/{zlib.crc32(ct0):08x} (the lattice DOTS, the picture's patterns from boot)")
+    r = Run(syms, image + [(10, "")], "wall-on-open")
+    lines = [(i + 1, 1, label, False) for i, label in enumerate(
+        (b"POINTER RAMP", b"MOUSE Y INVERT", b"BACKEND", b"SOUND", b"KEY PTR", b"DESKTOP", b"WRAP"))]
+    lines += [(i + 1, 16, label, i == 5) for i, label in enumerate(
+        (b"[MED ]", b"[OFF ]", b"[DISK]" if EXT else b"[RAM ]", b"[ON  ]", b"[ON  ]", b"[IMG ]",
+         b"[ON  ]", b"[SAVE]", b"[DONE]"))]
+    want_open = compose(expected_nt(wall=True), [(6, 6, 24, SET_H, b"SETTINGS", lines)])
+    check(fails, "wall-on-open", r.nt() == want_open,
+          f"SETTINGS over the picture with DESKTOP [IMG ], crc32 {zlib.crc32(r.nt()):08x}/{zlib.crc32(want_open):08x}")
+
+    # a calendar opened over the picture, dragged across it and closed:
+    # each time the picture's cells come back through DrawDesktopRows
+    cal = click(180, 3) + click(188, 19)                         # VIEW > CALENDAR at (4, 4)
+    moved = image_closed + cal + s.drag(50, 35, 16, 80)          # one cell right, five down: (5, 9)
+    r = Run(syms, moved + [(10, "")], "wall-move")
+    want = compose(expected_nt(wall=True), [cal_win(5, 9)])
+    check(fails, "wall-move", r.nt() == want and r.bytes("WndTab", 2) == bytes((5, 9)),
+          f"calendar at {tuple(r.bytes('WndTab', 2))}, crc32 {zlib.crc32(r.nt()):08x}/{zlib.crc32(want):08x}")
+    r = Run(syms, moved + click(42, 74) + [(10, "")], "wall-close")
+    want = expected_nt(wall=True)
+    check(fails, "wall-close", r.peek("WndCount") == 0 and r.nt() == want,
+          f"closed: crc32 {zlib.crc32(r.nt()):08x}/{zlib.crc32(want):08x}, the same as wall-on")
+    # the icons go over the picture: NOTEPAD dragged into it
+    table = desk_table(notepad=(1, 9, 9))
+    r = Run(syms, image_closed + s.drag(12, 20, 128, 112) + [(10, "")], "wall-icon")
+    got = [tuple(r.bytes("DskTab", 18)[i * 3:i * 3 + 3]) for i in range(6)]
+    want = expected_nt(table, wall=True)
+    check(fails, "wall-icon", got == table and r.nt() == want,
+          f"notepad icon at {got[0]}, crc32 {zlib.crc32(r.nt()):08x}/{zlib.crc32(want):08x}")
+
+    # SAVE writes DESKTOP 3 in the version 6 record; SetLoad and SetApply
+    # bring it back after the desktop was put on DOTS
+    saved = image + tab * 2 + enter + esc                       # focus SAVE, ENTER, ESC
+    record = set_record(1, 0, backend, lattice=3)
+    def file_bytes(r):
+        return read_disk_image(DISK).get("SETTINGS") if EXT else r.bytes("RamHeap", len(record))
+    r = Run(syms, saved + [(10, "")], "wall-save")
+    check(fails, "wall-save", file_bytes(r) == record and r.nt() == expected_nt(wall=True),
+          f"SETTINGS file {(file_bytes(r) or b'').hex()}")
+    scratch, resume = syms["CmdBuf"], syms["MainLoop"]
+    lo, hi = syms["SetLattice"] & 255, syms["SetLattice"] >> 8
+    def call(name):
+        return bytes((0xcd, syms[name] & 255, syms[name] >> 8))
+    code = (bytes((0x3e, 1, 0x32, lo, hi)) + call("SetApplyLattice")       # DOTS: the picture goes
+            + bytes((0xaf, 0x32, lo, hi)) + call("SetLoad")               # cleared, then loaded
+            + bytes((0xf5, 0xe1, 0x22, (scratch + 60) & 255, (scratch + 60) >> 8))   # its flags
+            + call("SetApply") + bytes((0xc3, resume & 255, resume >> 8)))
+    inject = (f"debug write_block memory {scratch} [binary format H* {code.hex()}]; "
+              f"set ::wallbp [debug set_bp {resume} {{}} {{debug remove_bp $::wallbp; reg PC {scratch}}}]")
+    r = Run(syms, saved + [(5, inject), (10, "")], "wall-reload")
+    check(fails, "wall-reload", r.peek("SetLattice") == 3 and r.ram[scratch + 60 - WORK] & 1 == 0
+          and r.nt() == expected_nt(wall=True) and r.peek("DeskJump", 3) == 0xC3 + (syms["WallPaint"] << 8),
+          f"SetLoad carry {r.ram[scratch + 60 - WORK] & 1}, DESKTOP {r.peek('SetLattice')}, "
+          f"crc32 {zlib.crc32(r.nt()):08x}")
+    if EXT:
+        r = Run(syms, [(10, "")], "wall-boot-saved", files={"SETTINGS": record})
+        check(fails, "wall-boot-saved", r.peek("SetLattice") == 3 and r.nt() == expected_nt(wall=True),
+              f"booted with the saved record: crc32 {zlib.crc32(r.nt()):08x}")
+
+    # back to DOTS (IMAGE, NONE, DOTS): the old desktop, byte for byte
+    r = Run(syms, image + enter * 2 + esc + [(10, "")], "wall-dots")
+    pgt, ct = vram_parts(r)
+    check(fails, "wall-dots", r.peek("SetLattice") == 1 and r.nt() == expected_nt() and r.nt() == boot.nt()
+          and pgt == pgt0 and ct == ct0 and r.peek("DeskJump", 3) == 0xC3 + (syms["DskPaintRows"] << 8),
+          f"crc32 {zlib.crc32(r.nt()):08x}, boot {zlib.crc32(boot.nt()):08x}; PGT/CT as at boot")
+
+    # The frame budget: a notepad dragged over the picture a cell a step
+    # and closed, then the calendar dragged and closed, Dropped 0 from
+    # boot at 50 and 60 Hz. The same routes with DOTS give the price of
+    # the picture's rows.
+    def walk(x, y, n):
+        return (s.point(x, y) + [(5, "set ::throttle on"), (5, "exec xdotool mousedown 1")]
+                + [(5, "mouse_move 16 16")] * n + [(5, "exec xdotool mouseup 1"), (10, "set ::throttle off")])
+    route = ([(10, 'note "route starts"')] + click(88, 3) + click(96, 11) + [(10, "")]          # FILE > NEW at (8, 6)
+             + walk(100, 50, 6) + click(14 * 8 + 2, 12 * 8 + 2) + [(10, "")]   # to (14, 12), closed
+             + cal + walk(50, 35, 5) + click(9 * 8 + 2, 9 * 8 + 2) + [(10, "")])   # to (9, 9), closed
+    # WallPaint's own time, entry to its jump into DskPaintRows, with the
+    # rows of the range it covered
+    lo, hi = syms["RowLo"], syms["RowHi"]
+    paint = [(1, f"debug set_bp {syms['WallPaint']} {{}} {{set ::wp [machine_info time]; "
+                 f"set ::wlo [debug read memory {lo}]; set ::whi [debug read memory {hi}]}}; "
+                 f"debug set_bp {syms['DskPaintRows']} {{}} {{if {{[info exists ::wp]}} {{note \"wall us "
+                 f"[expr {{round(([machine_info time] - $::wp) * 1000000)}}] $::wlo $::whi\"; unset ::wp}}}}; "
+                 f"debug set_bp {syms['DrawDesktopRows']} {{}} {{note \"desk\"}}")]
+    def desk_frames(r):
+        """the frames with a desktop repaint in them"""
+        out, seen = [], False
+        for line in r.log.split("\nroute starts\n", 1)[-1].splitlines():
+            if line == "desk":
+                seen = True
+            elif line.startswith("frame us"):
+                if seen:
+                    out.append(int(line.split()[-1]))
+                seen = False
+        return out
+    results = {}
+    for name, pre, wall in (("fb-wall-drag", image_closed, True), ("fb-wall-drag-dots", s.init + s.settings + esc, False)):
+        r = Run(syms, timing + paint + pre + route, name)
+        want = expected_nt(wall=wall)
+        calls = [(int(us), max(0, min(int(b), w["y"] + w["h"]) - max(int(a), w["y"])))
+                 for us, a, b in re.findall(r"wall us (\d+) (\d+) (\d+)", r.log)]
+        results[name] = (max(desk_frames(r)), calls)
+        check(fails, name, r.nt() == want and r.peek("WndCount") == 0 and r.peek("Dropped", 2) == 0
+              and bool(calls) == wall,
+              f"screen {zlib.crc32(r.nt()):08x}/{zlib.crc32(want):08x}, Dropped={r.peek('Dropped', 2)}, "
+              f"max frame {frames(r)} us, with a desktop repaint {max(desk_frames(r))} us, "
+              f"{len(calls)} WallPaint calls")
+    calls = results["fb-wall-drag"][1]
+    by_rows = {}
+    for us, n in calls:
+        by_rows[n] = max(by_rows.get(n, 0), us)
+    print(f"  wall cost      {len(calls)} repaints, WallPaint us by picture rows painted: "
+          + ", ".join(f"{n}: {us}" for n, us in sorted(by_rows.items()))
+          + f"; max repaint frame {results['fb-wall-drag'][0]} us with IMAGE, {results['fb-wall-drag-dots'][0]} us with DOTS")
+
+
 def main():
     syms, tsyms = build()
     ensure_display()
@@ -6137,6 +6373,9 @@ def main():
         return bool(fails)
     if sys.argv[1:] == ["--desktop"]:
         desktop_checks(syms, fails)
+        return bool(fails)
+    if sys.argv[1:] == ["--wall"]:
+        wall_checks(syms, fails)
         return bool(fails)
     if sys.argv[1:] == ["--print"]:
         print_checks(syms, fails)
@@ -6254,6 +6493,7 @@ def main():
     menu_checks(syms, fails, vram0)
     window_checks(syms, fails, vram0)
     desktop_checks(syms, fails)
+    wall_checks(syms, fails)
     app_checks(syms, fails, vram0)
     commander_checks(syms, fails, vram0)
     test_build_checks(tsyms, fails)
