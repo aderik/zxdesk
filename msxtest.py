@@ -2179,7 +2179,7 @@ def sound_checks(syms, fails):
                  f"debug write_block memory {reader} [binary format H* {readcode.hex()}]; "
                  f"debug write memory {syms['SetSound']} {enabled}; "
                  f"debug write memory {syms['TapeBusy']} {busy}; "
-                 f"debug set_bp {syms['SetKey']} {{}} {{reg PC {scratch}}}; "
+                 f"debug set_bp {syms['SetKey']} {{[pc_in_slot 2]}} {{reg PC {scratch}}}; "
                  f"debug set_bp {syms['SndPlay']} {{}} {{set ::sndstart [machine_info time]}}; "
                  f"debug set_bp {scratch + 11} {{}} {{note \"sound cycles [expr {{round(([machine_info time] - $::sndstart) * 3579545)}}]\"}}")
         opened = [(5, f"debug write memory {syms['PtrX']} 20; debug write memory {syms['PtrY']} 4"),
@@ -2231,7 +2231,7 @@ def sound_checks(syms, fails):
                  f"debug write_block memory {stub} [binary format H* {bioscode.hex()}]; "
                  f"debug write memory {syms['TapeLen']} 0; debug write memory {syms['TapeLen']+1} 0; "
                  f"debug set_bp {syms['TapeBiosJump']} {{}} {{reg PC {stub}}}; "
-                 f"debug set_bp {syms['SetKey']} {{}} {{reg PC {scratch}}}")
+                 f"debug set_bp {syms['SetKey']} {{[pc_in_slot 2]}} {{reg PC {scratch}}}")
         r = Run(syms, opened + [(5, setup), (3, "key_down 7 128"), (3, "key_up 7 128")],
                 f"sound-transfer-{target}-{failure}")
         check(fails, f"sound-transfer-{target}-{failure}",
@@ -2264,7 +2264,7 @@ def sound_checks(syms, fails):
     message = syms["SetSaveError"]
     alertcode = bytes((0x21, message & 255, message >> 8, 0x11, 0, 0)) + call("DlgAlert") + bytes((0xaf, 0xc9))
     alertsetup = (observe + f"; debug write_block memory {reader} [binary format H* {alertcode.hex()}]; "
-                  f"debug set_bp {syms['SetKey']} {{}} {{reg PC {reader}}}")
+                  f"debug set_bp {syms['SetKey']} {{[pc_in_slot 2]}} {{reg PC {reader}}}")
     alertsteps = opened + [(5, alertsetup), (3, "key_down 7 128"), (3, "key_up 7 128")]
     alert = Run(syms, alertsteps, "sound-alert-settings")
     check(fails, "sound-alert-settings", alert.peek("DgOpenFlag") == 1
@@ -2491,13 +2491,16 @@ def settings_checks(syms, fails):
     r = verify(steps, "settings-done", 2, 0, 1, 8, True)
     check(fails, "settings-done-file", file_bytes(r) == saved, "DONE preserves saved file")
     # Invoke real SetLoad/SetApply at the next SetKey call after clearing RAM.
+    # The SetKey breakpoints fire only in the cartridge's slot ([pc_in_slot 2]):
+    # the BDOS pages the disk ROM into page 1, and since lf-1965 it runs an
+    # instruction at SetKey's address inside StOpen, which the redirect hijacked.
     clear = "; ".join(f"debug write memory {syms['SetRec'] + i} 0" for i in range(8))
     scratch = syms['CmdBuf']
     code = bytes([0xcd, syms['SetLoad'] & 255, syms['SetLoad'] >> 8,
                   0xf5, 0xd1, 0x7b, 0x32, (scratch + 30) & 255, (scratch + 30) >> 8,
                   0xcd, syms['SetApply'] & 255, syms['SetApply'] >> 8, 0x3e, 1, 0xc9])
     steps += opened + [(5, clear + f"; debug write_block memory {scratch} [binary format H* {code.hex()}]; "
-                                f"debug set_bp {syms['SetKey']} {{}} {{reg PC {scratch}}}")] + tap(7, 128)
+                                f"debug set_bp {syms['SetKey']} {{[pc_in_slot 2]}} {{reg PC {scratch}}}")] + tap(7, 128)
     verify(steps, "settings-ui-reload", 2, 1, 1, 0)
     # SAVE with sound OFF, clear all eight bytes, then load through real storage.
     off = opened + tap(7, 8) * 3 + tap(7, 128) + tap(7, 8) * 4 + tap(7, 128)
@@ -2505,7 +2508,7 @@ def settings_checks(syms, fails):
     check(fails, "settings-sound-file", file_bytes(r) == set_record(1, 0, backend, sound=0),
           "SAVE persists SOUND OFF")
     off += [(5, clear + f"; debug write_block memory {scratch} [binary format H* {code.hex()}]; "
-                       f"debug set_bp {syms['SetKey']} {{}} {{reg PC {scratch}}}")] + tap(7, 128)
+                       f"debug set_bp {syms['SetKey']} {{[pc_in_slot 2]}} {{reg PC {scratch}}}")] + tap(7, 128)
     verify(off, "settings-sound-reload", 1, 0, backend, 7, sound=0)
     for control in ("mouse", "key"):
         toggle = click(4) if control == "mouse" else tap(7, 8) * 4 + tap(7, 128)
@@ -2518,7 +2521,7 @@ def settings_checks(syms, fails):
     check(fails, "settings-keyptr-file", file_bytes(r) == set_record(1, 0, backend, keyptr=0),
           "SAVE persists KEY PTR OFF")
     reload = (clear + f"; debug write_block memory {scratch} [binary format H* {code.hex()}]; "
-              f"debug set_bp {syms['SetKey']} {{}} {{reg PC {scratch}}}")
+              f"debug set_bp {syms['SetKey']} {{[pc_in_slot 2]}} {{reg PC {scratch}}}")
     # DESKTOP (LATTICE before lf-1948) cycles through all four values in
     # both directions, by real mouse/key input: GRID, IMAGE, NONE, DOTS.
     for control in ("mouse", "key"):
@@ -2577,14 +2580,14 @@ def settings_checks(syms, fails):
         migrate = (f"debug write_block memory {syms['RamHeap']} [binary format H* {legacy.hex()}]; "
                    f"debug write memory {syms['RamDir'] + syms['RAMOFFSIZE']} 5; " +
                    clear + f"; debug write_block memory {scratch} [binary format H* {code.hex()}]; "
-                   f"debug set_bp {syms['SetKey']} {{}} {{reg PC {scratch}}}")
+                   f"debug set_bp {syms['SetKey']} {{[pc_in_slot 2]}} {{reg PC {scratch}}}")
         verify(opened + tap(7, 8) * 7 + tap(7, 128) + [(5, migrate)] + tap(7, 128),
                "settings-v1-migrate", 2, 1, 1, 7)
     if not EXT:
         code = bytes([0xcd, syms['SetApply'] & 255, syms['SetApply'] >> 8, 0x3e, 1, 0xc9])
         inject = (f"debug write memory {syms['SetDevice']} 5; debug write memory {syms['SetBackend']} 5; "
                   f"debug write_block memory {scratch} [binary format H* {code.hex()}]; "
-                  f"debug set_bp {syms['SetKey']} {{}} {{reg PC {scratch}}}")
+                  f"debug set_bp {syms['SetKey']} {{[pc_in_slot 2]}} {{reg PC {scratch}}}")
         verify(opened + [(5, inject)] + tap(7, 128), "settings-no-drive-fallback", 1, 0, 1, 0)
     # 0: the pointer follows the hand, host up is screen up; 1: upside down
     for inv, want in ((0, (120, 75)), (1, (120, 105))):
