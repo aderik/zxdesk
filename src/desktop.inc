@@ -605,6 +605,118 @@ DaY:
                 ret
 
 ; ------------------------------------------------------------
+;  The picture behind the windows: SETTINGS DESKTOP [IMG ]
+;  (lf-1948, after upstream's 00ea6ac). Upstream keeps a 1-bit
+;  band in a RAM bank and puts it back after every move; here the
+;  picture is a block of WALLW x WALLH cells in the free pattern
+;  numbers ($0C-$1F, $98-$9F a third, mkwall.py), its patterns and
+;  colours in VRAM from boot (LoadWall) and its name map in ROM
+;  (wall.inc), so it costs no RAM and works on a 32K MSX1.
+;
+;  DrawDesktopRows ends with a jump through DeskJump, which
+;  SetApplyLattice points here for IMAGE and straight at
+;  DskPaintRows otherwise: the lattice fill pays nothing for a
+;  picture it does not show. Here the rows of the range the
+;  picture covers get its codes over the lattice, one LDIR a row
+;  (~0.1 ms), and the icons go on top as before; the windows are
+;  blitted over all of it by WinRedraw. Every repaint of the desktop,
+;  after a move, close, resize or icon drag, comes through here.
+; ------------------------------------------------------------
+WallPaint:
+                ld      a,(RowLo)
+                cp      WALLY
+                jr      nc,WlpLo
+                ld      a,WALLY
+WlpLo:
+                ld      b,a                     ; B = the first row to paint
+                ld      a,(RowHi)
+                cp      WALLY+WALLH
+                jr      c,WlpHi
+                ld      a,WALLY+WALLH
+WlpHi:
+                sub     b
+                jp      z,DskPaintRows
+                jp      c,DskPaintRows          ; the range misses the picture
+                ld      c,a                     ; C = the rows
+                ld      a,b
+                sub     WALLY
+                ld      hl,WallMap
+                ld      de,WALLW
+                jr      z,WlpSrc
+WlpMul:
+                add     hl,de
+                dec     a
+                jr      nz,WlpMul
+WlpSrc:
+                push    hl
+                call    ShadowRow
+                ld      de,WALLX
+                add     hl,de
+                ex      de,hl                   ; DE = the first cell
+                pop     hl                      ; HL = its row of the map
+WlpRow:
+                push    bc
+                ld      bc,WALLW
+                ldir
+                ex      de,hl
+                ld      bc,SCRCOLS-WALLW
+                add     hl,bc
+                ex      de,hl
+                pop     bc
+                dec     c
+                jr      nz,WlpRow
+                jp      DskPaintRows
+
+; The picture's patterns and colours into VRAM at boot, run by run
+; out of WallRuns (third, first code, count, the patterns, the
+; colours). Nothing shows them until WallPaint puts their codes in
+; the name table.
+LoadWall:
+                ld      hl,WallRuns
+LwRun:
+                ld      a,(hl)                  ; the third, or $FF
+                inc     a
+                ret     z
+                dec     a
+                add     a,a
+                add     a,a
+                add     a,a
+                ld      d,a                     ; its $800s, the high byte
+                inc     hl
+                ld      e,(hl)                  ; the first code
+                inc     hl
+                ld      a,(hl)                  ; the codes, at most 20
+                add     a,a
+                add     a,a
+                add     a,a
+                ld      c,a
+                ld      b,0                     ; BC = their bytes
+                inc     hl
+                push    hl
+                ex      de,hl
+                ld      a,h
+                ld      h,0
+                add     hl,hl
+                add     hl,hl
+                add     hl,hl
+                add     a,h
+                ld      h,a                     ; HL = PGT + the third + code*8
+                pop     de                      ; DE = the patterns
+                push    hl
+                call    SetWrt
+                ex      de,hl
+                push    bc
+                call    CopyVram                ; HL = the colours after them
+                pop     bc
+                ex      (sp),hl                 ; the pattern address back
+                ld      de,CT-PGT
+                add     hl,de
+                call    SetWrt
+                pop     hl
+                call    CopyVram
+                jr      LwRun
+
+; ------------------------------------------------------------
 ;  The shapes, the ZX's bitmaps as tiles: for each, the top left
 ;  tile, top right, bottom left, bottom right, eight rows each.
 ;  A one pixel frame and a mark inside it that says which is

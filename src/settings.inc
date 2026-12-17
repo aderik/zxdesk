@@ -1,16 +1,21 @@
 ; MSX format v6: magic 'M', version, ramp (0..2), mouse Y inverted
 ; (0 = as the hand moves, 1 = upside down), backend id, sound (0/1),
-; key pointer (0/1), lattice (0..2), then the six desktop icons at
+; key pointer (0/1), desktop (0..3: the lattice NONE, DOTS, GRID, or
+; IMAGE, the picture on DOTS), then the six desktop icons at
 ; three bytes each: present (0/1), cell column, cell row, then the
 ; notepad's word wrap (0/1). Separate magic from the ZX record.
 ; Version 5 ends at the icons, version 4 before them; both load
-; with WRAP on.
+; with WRAP on. IMAGE (lf-1948) is a fourth value of the lattice byte
+; rather than a new field, so the record and its version stay as they
+; were: an older ROM reading a 3 clamps it to DOTS (SetApplyLattice).
 SETMAGIC        equ     $4D
 SETVERSION      equ     6
 SETHDR          equ     8               ; the record before the icons
 SETSIZE         equ     SETHDR+DSKTABSZ+1
 SETH            equ     11              ; the window: nine rows of buttons
 SETROWS         equ     9
+SETLATN         equ     4               ; NONE, DOTS, GRID, IMAGE
+SET_IMAGE       equ     3
 
 SetDefaults:
                 ld      hl,SetInitial
@@ -262,11 +267,31 @@ SetFallbackOK:
 ; Screen 2 has a separate pattern bank for each third of the screen.
 SetApplyLattice:
                 ld      a,(SetLattice)
-                cp      3
+                cp      SETLATN
                 jr      c,SetLatticeOK
                 ld      a,1
                 ld      (SetLattice),a
 SetLatticeOK:
+                ; The desktop's last step: the picture for IMAGE, straight
+                ; to the icons otherwise. When that changes, the picture's
+                ; rows are painted again under the windows: IMAGE changes
+                ; name-table cells, the lattice values only patterns.
+                ld      hl,DskPaintRows
+                cp      SET_IMAGE
+                jr      nz,SetJumpTo
+                ld      hl,WallPaint
+SetJumpTo:
+                ld      de,(DeskJump+1)
+                ld      (DeskJump+1),hl
+                push    af
+                ld      a,$C3                   ; JP nn
+                ld      (DeskJump),a
+                or      a
+                sbc     hl,de
+                ld      b,WALLY
+                ld      c,WALLH
+                call    nz,RowsAdd
+                pop     af
                 add     a,a
                 add     a,a
                 add     a,a
@@ -303,6 +328,7 @@ SetLatticeBank:
 SetPatterns:    defb    0,0,0,0,0,0,0,0
                 defb    $AA,$55,$AA,$55,$AA,$55,$AA,$55
                 defb    $FF,$55,$FF,$55,$FF,$55,$FF,$55
+                defb    $AA,$55,$AA,$55,$AA,$55,$AA,$55 ; IMAGE: on DOTS
 
 ; A = the mouse's raw dy. An MSX mouse reports the negative of the
 ; movement, so the screen delta is always the negation; the setting
@@ -428,11 +454,16 @@ SetCycleSpeed:
                 ld      (SetSpeed),a
                 jp      SetActivate
 SetCycleLattice:
+                ld      a,b
+                cp      2                       ; -1: modulo four here
+                jr      nz,SetCycleLatticeStep
+                ld      b,SETLATN-1
+SetCycleLatticeStep:
                 ld      a,(SetLattice)
                 add     a,b
-                cp      3
+                cp      SETLATN
                 jr      c,SetCycleLatticeStore
-                sub     3
+                sub     SETLATN
 SetCycleLatticeStore:
                 ld      (SetLattice),a
                 jp      SetActivate
@@ -680,6 +711,9 @@ SetDrawLattice:
                 dec     a
                 jp      z,SetButton
                 ld      hl,SetDense
+                dec     a
+                jp      z,SetButton
+                ld      hl,SetImage
                 jp      SetButton
 SetDrawBackend:
                 ld      a,(SetBackend)
@@ -723,7 +757,7 @@ SetLabels:      defb    "POINTER RAMP  "
                 defb    "BACKEND       "
                 defb    "SOUND         "
                 defb    "KEY PTR       "
-                defb    "LATTICE       "
+                defb    "DESKTOP       "
                 defb    "WRAP          "
 SetSlow:        defb    "[SLOW]",0
 SetMed:         defb    "[MED ]",0
@@ -742,3 +776,4 @@ SetSaveError:   defb    "COULD NOT SAVE",0
 SetEmpty:       defb    "[NONE]",0
 SetDots:        defb    "[DOTS]",0
 SetDense:       defb    "[GRID]",0
+SetImage:       defb    "[IMG ]",0              ; IMAGE: the six cells a button has
