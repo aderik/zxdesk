@@ -5897,6 +5897,68 @@ def note_selection_checks(syms, fails):
           f"left {r.peek('NoteLeftCol')}, anchor/end {r.bytes('NoteAnchor', 4).hex()}")
 
 
+def clock_checks(syms, fails):
+    """The clock's two data loss findings of upstream c01d4b1 (lf-1946):
+    a tick that came between ClkTick's two reads of IrqCnt, and the
+    minute's roll painted over an open menu."""
+    print("clock:")
+    import re
+    s = wrap_steps(syms)
+    irq = syms["IrqCnt"]
+    def word(name):
+        a = syms[name]
+        return f"[expr {{[debug read memory {a}] + 256*[debug read memory {a + 1}]}}]"
+    # clock_race: a one-shot bp three bytes into ClkTick, after the
+    # first read of IrqCnt (on 4070637 the second came three
+    # instructions later), raises IrqCnt by one with the machine
+    # stopped, as an interrupt between the two reads would. ClkLast
+    # then counts it as seen; the clock has to have counted it too, so
+    # seconds and frames must be the model's for ClkLast - ClkSetAt.
+    bump = (f"set v [expr {{{word('IrqCnt')} + 1}}]; debug write memory {irq} [expr {{$v & 255}}]; "
+            f"debug write memory {irq + 1} [expr {{$v >> 8}}]; note \"bumped $v\"; debug remove_bp $::racebp")
+    for name, wait in (("clock-race", 40), ("clock-race-second", 300)):
+        steps = s.init + [(wait, f"set ::racebp [debug set_bp {syms['ClkTick'] + 3} {{}} {{{bump}}}]"), (120, "")]
+        r = Run(syms, steps, name, files={})
+        hz50 = bool(r.bios[0x2B] & 0x80)
+        seen = r.peek("ClkLast", 2) - r.peek("ClkSetAt", 2)
+        base, add = (50, 16) if hz50 else (59, 92)
+        secs = clock_model(seen, hz50)
+        # the frames left over after the model's last whole second
+        n, need, frac, count = 0, base, 0, 0
+        for _ in range(seen):
+            count += 1
+            if count == need:
+                count, frac = 0, frac + add
+                need = base + 1 if frac >= 100 else base
+                frac %= 100
+        got = (r.peek("ClkM") * 60 + r.peek("ClkS"), r.peek("ClkFrames"))
+        check(fails, name, "bumped" in r.log and got == (secs, count),
+              f"{seen} interrupts seen since the set, counted {got[0]} s + {got[1]} frames, model {secs} s + {count}, "
+              f"{'bumped' if 'bumped' in r.log else 'bp never hit'}")
+    # clock_modal: the clock from the VIEW menu at (18, 3), the VIEW
+    # menu opened over it (its drop covers the minutes), the minute
+    # rolled under the open menu (ClkS 59, as the fb-minute subjects
+    # have it), the name table read before and after the roll, then the
+    # menu shut with a press on the desktop. The rows under the menu
+    # must not change while it is open and the clock must show 12:01
+    # once it is shut; Dropped 0 from boot.
+    nt = (lambda label: [(1, f"binary scan [debug read_block VRAM {NT} {COLS * ROWS}] H* h; note \"nt {label} $h\"")])
+    steps = (s.init + s.click(180, 3) + s.click(188, 11) + [(10, "")] + s.click(180, 3) + [(10, "")] + nt("before")
+             + [(5, f"debug write memory {syms['ClkS']} 59"), (90, "")] + nt("open") + s.click(40, 150) + [(10, "")])
+    r = Run(syms, steps, "clock-menu-roll", files={})
+    shots = dict(re.findall(r"\nnt (\w+) ([0-9a-f]+)", r.log))
+    before, during = (bytes.fromhex(shots.get(k, "")) for k in ("before", "open"))
+    rec = syms["WndTab"] - WORK
+    want = compose(expected_nt(), [clock_win(r.ram[rec], r.ram[rec + 1], 12, 1)])
+    menu = before != compose(expected_nt(), [clock_win(r.ram[rec], r.ram[rec + 1], 12, 0)])
+    check(fails, "clock-menu-roll", menu and before == during and (r.peek("ClkH"), r.peek("ClkM")) == (12, 1)
+          and r.peek("MenuOpen") == 0 and r.nt() == want and r.peek("Dropped", 2) == 0,
+          f"menu drawn {menu}, rows under the menu {'kept' if before == during else 'CHANGED'} "
+          f"({zlib.crc32(before):08x}/{zlib.crc32(during):08x}), {r.peek('ClkH'):02d}:{r.peek('ClkM'):02d}, "
+          f"menu {r.peek('MenuOpen')}, screen after the shut {zlib.crc32(r.nt()):08x}/{zlib.crc32(want):08x}, "
+          f"Dropped {r.peek('Dropped', 2)}")
+
+
 def main():
     syms, tsyms = build()
     ensure_display()
@@ -5919,6 +5981,9 @@ def main():
         return bool(fails)
     if sys.argv[1:] == ["--frames"]:
         frame_checks(syms, fails)
+        return bool(fails)
+    if sys.argv[1:] == ["--clock"]:
+        clock_checks(syms, fails)
         return bool(fails)
     if sys.argv[1:] == ["--del"]:
         note_del_checks(syms, fails)
@@ -6007,6 +6072,7 @@ def main():
     edit_dim_checks(syms, fails)
     note_del_checks(syms, fails)
     frame_checks(syms, fails)
+    clock_checks(syms, fails)
     note_load_checks(syms, fails)
     resize_scroll_checks(syms, fails)
     tape_checks(syms, fails)
