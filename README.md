@@ -218,19 +218,63 @@ heap recovery after closing. It also runs the window and notepad/clock
 regressions. arrange-commander checks the screen of a Commander with
 three other windows. arrange-cmd-* and arrange-picker check every row
 of the table above by geometry, and the heap after the windows are
-closed. Arrangement scratch adds **5 bytes** of static RAM (`ArrI`,
-`ArrTab` and, since lf-1964, `ArrRest` for the other windows' cells).
+closed. Arrangement scratch adds **14 bytes** of static RAM (`ArrI`,
+`ArrTab`, since lf-1964 `ArrRest` for the other windows' cells, and since
+lf-1965 `ArrCells` and `ArrJob` for the job below).
 
-TILE does all its work in the click's frame: it selects every window,
-allocates every buffer, reads the Commander's pages again and repaints
-the whole desktop. fb-tile-cmd (a notepad, the Commander and a
-calendar) and fb-tile-four (with ABOUT as well) measure that frame. It
-was already 62.6 ms with three windows and 68.4–70.3 ms with four on
-76d2a3a, with the Commander 16 wide: three frames dropped, and four at
-60 Hz with four windows. With lf-1964 the figures are 63.5 and 66.0 ms.
-This is a measured exception: the subjects assert no more drops than
-on 76d2a3a (three, and four with four windows). Spreading TILE over
-several frames is a separate change.
+### TILE and CASCADE over several frames (lf-1965)
+
+On 89b8975 TILE did everything in the frame of the pick: 63.7 ms
+with the notepad, the Commander and a calendar, 66.2–66.4 ms with
+ABOUT as well (three dropped, four at 60 Hz). CASCADE of those four
+was 50.8 ms, three dropped, so it got the same treatment. A profile
+of the TILE frame at 60 Hz showed that placing the windows was not
+cheap: the selects (state copies, 12.3 ms), the heap (7.0 ms) and the
+Commander's page reads (4.2 ms) took 27 ms before anything was painted.
+So the place is spread over frames as well. Since lf-1965:
+
+- The frame of the pick computes every window's cell from the records
+  (`ArrCells`, front to back, without a select) and paints the desktop
+  over rows 1–22. That frame takes 11.8–12.4 ms, and the flush of the
+  22 rows in the next frame 10.2 ms.
+- `WinRedraw` then runs `ArrStep` instead of a repaint while `ArrJob`
+  is set. Windows are done one at a time, back to front, with four
+  frames each: the place (select, new buffer, `CmdResized` for a
+  Commander), the compose (after `NoteLayService` for a wrapped
+  notepad, which may take several frames), the blit of its rows, and
+  the flush of that blit. Four windows take 18 frames, 0.3 s at 60 Hz.
+- Each frame shows the desktop and the windows done so far, at their
+  new places. The ones behind come first, so no window ever stands at
+  its old place over one that has moved. The last frame shows the
+  compositor's screen.
+- A press or a key (`EvDispatch`, even event types) finishes the job
+  first (`ArrFinish`, in that frame) and is then handled. That covers
+  a second TILE, a click on a window and typing. Pointer moves and the
+  pick's own release are handled as usual. A job that starts during a
+  drag, a resize, an icon press or a Commander load finishes in its
+  own frame. `ClkService` does not paint a new minute while the job
+  runs.
+
+fb-tile-cmd, fb-tile-four, fb-tile-plain (the notepad, a calendar and
+ABOUT, without a Commander) and fb-cascade-four assert Dropped 0 at
+50 and 60 Hz from the mark. The longest frame is 12.0–12.4 ms at
+60 Hz. They also read the screen at `MainLoop` in every frame from the
+pick on. Up to the desktop it is the screen from before the pick. After
+that, each screen must be the desktop with the back k windows' buffers
+(read from the heap) at their new places, and k must count up from 0 to
+all the windows one at a time. arrange-busy-tile (GRAPH+T three
+frames after the pick), arrange-busy-key (B typed into the notepad)
+and arrange-busy-click (a press on the calendar's title, which raises
+it) check that the job was still under way when `ArrFinish` ran. Each
+also checks the compositor's screen, the geometry, the z order and the
+heap.
+
+Budget lf-1965, base 89b8975 (the last byte before `NsanTab`'s $FF
+pad): normal ROM **30,364 → 30,581 bytes (+217)**. TEST ROM **32,218 →
+32,435 (+217)**: still 77 bytes before `NsanTab`'s page would no longer
+fit. Static RAM **3,857 → 3,866 (+9: `ArrCells` 8, `ArrJob` 1)**.
+Heap **8,431 → 8,422** (-9), **3,046 → 3,037** with a disk ROM. A tile
+still holds one replacement buffer at a time before it frees the old one.
 
 Budget lf-1964, base 76d2a3a (the last byte before `NsanTab`'s $FF
 pad): normal ROM **30,181 → 30,364 bytes (+183)**, of which 110 are the

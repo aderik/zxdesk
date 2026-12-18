@@ -144,7 +144,9 @@ ClkService:
                 ld      hl,Dragging             ; over the clock: the save-under
                 or      (hl)                    ; and the rows it painted keep,
                 ld      hl,Resizing             ; the minute is painted once it
-                or      (hl)                    ; is over (lf-1946)
+                or      (hl)                    ; is over (lf-1946), and so is
+                ld      hl,ArrJob               ; a TILE or CASCADE's (lf-1965)
+                or      (hl)
                 ret     nz
                 xor     a
                 ld      (ClkDirty),a

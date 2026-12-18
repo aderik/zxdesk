@@ -214,7 +214,7 @@ CmdTopFix:
                 pop     af
                 ld      (hl),a
                 ret
-; A resize or a TILE (RszEnd, WndTile): the rows of the new height,
+; A resize or a TILE (RszEnd, ArrStep): the rows of the new height,
 ; each pane's top from its selection, the pages read again from there.
 ; The window is composed after it, as every resized window is.
 CmdResized:

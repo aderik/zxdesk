@@ -1138,6 +1138,9 @@ WndRepaintAll:
 ; The pending range: desktop, dirty buffers recomposed, all windows
 ; blitted within the range, back to front.
 WinRedraw:
+                ld      a,(ArrJob)              ; a TILE or CASCADE under way:
+                or      a                       ; its next window instead
+                jp      nz,ArrStep
                 ld      a,(DgOpenFlag)
                 or      a
                 ret     nz                      ; keep the save-under stable
@@ -1424,6 +1427,7 @@ WndInit:
                 ld      (WndCount),a
                 ld      (Dragging),a
                 ld      (Resizing),a
+                ld      (ArrJob),a
                 ld      (WndForce),a
                 ld      (WinMoved),a
                 ld      (RepaintDue),a

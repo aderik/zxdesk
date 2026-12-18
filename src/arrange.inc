@@ -1,15 +1,30 @@
 ; Window arrangements, ported from arrange.inc onto the cell grid.
+; Both are spread over frames (lf-1965): in one frame the 63.7 ms of
+; a TILE with three windows and the 50.8 ms of a CASCADE dropped three
+; at 60 Hz, and the place alone (the selects, the buffers, the
+; Commander's pages) was 27 ms of it. The frame of the pick paints the
+; desktop over rows 1 to 22 and leaves the windows to ArrStep, which
+; WinRedraw runs instead of a repaint while ArrJob is set: one window
+; at a time, back to front, a frame for its place, one for its
+; compose, one for its blit and one for that blit's flush. Every
+; frame shows the desktop and the windows done so far at their new
+; places, the ones behind first, so no window stands at its old place
+; over a moved one, and the last is the compositor's screen.
 ; Cascade walks back to front from (1, WINTOP+1), two columns and
 ; one title row per window, clamped to the desktop. Z order is kept.
 WndCascade:
                 ld      a,(WndCount)
                 or      a
                 ret     z
-                ld      (ArrI),a
-ArcLoop:
-                ld      hl,ArrI
-                dec     (hl)
-                call    ArrSelect
+                ld      hl,ArrCells             ; no cells: cascade places
+                ld      b,2*WNDMAX
+ArcZero:
+                ld      (hl),0
+                inc     hl
+                djnz    ArcZero
+                jp      ArrStart
+; ArrI's place in the cascade, the live window being that one.
+ArcOne:
                 ld      a,(ArrI)
                 ld      b,a
                 ld      a,(WndCount)
@@ -42,10 +57,7 @@ ArcY:
                 ld      (WinOldY),a
                 xor     a
                 ld      (WinMoved),a
-                ld      a,(ArrI)
-                or      a
-                jr      nz,ArcLoop
-                jp      WndRepaintAll
+                jp      ArsTouch
 
 ; Tile front to back: whole, halves, left plus two right cells,
 ; or quarters. Allocate before releasing each old buffer: a refused
@@ -54,6 +66,8 @@ ArcY:
 ; A Commander or picker needs 30x6 for its two panes (lf-1964): with
 ; one on the desktop the set has full-width cells, a Commander's
 ; first, front to back, the other windows' after them (ArrRest).
+; The cells are given out here, front to back from the records
+; (ArrCells), and taken up by ArrStep back to front.
 WndTile:
                 ld      a,(WndCount)
                 or      a
@@ -64,20 +78,7 @@ WndTile:
                 ld      c,0
                 ld      hl,WndZ
 ArtCount:
-                push    bc
-                push    hl
-                ld      a,(hl)
-                call    WndRecAt
-                ld      de,WinApp-WinRec
-                add     hl,de
-                ld      e,(hl)
-                inc     hl
-                ld      d,(hl)
-                ld      hl,AppCommander
-                or      a
-                sbc     hl,de
-                pop     hl
-                pop     bc
+                call    ArrIsCmd
                 jr      nz,ArtCounted
                 inc     c
 ArtCounted:
@@ -107,8 +108,12 @@ ArtCounted:
                 xor     a
                 ld      (ArrI),a
 ArtLoop:
-                call    ArrSelect
-                call    RszIsCmd
+                ld      a,(ArrI)
+                ld      e,a
+                ld      d,0
+                ld      hl,WndZ
+                add     hl,de
+                call    ArrIsCmd
                 ld      hl,ArrTab
                 jr      z,ArtCursor
                 ld      hl,ArrRest
@@ -116,7 +121,95 @@ ArtCursor:
                 ld      e,(hl)
                 inc     hl
                 ld      d,(hl)
-                push    hl                      ; the cursor, for ArtNext
+                push    de                      ; its cell
+                ex      de,hl
+                ld      bc,4
+                add     hl,bc
+                ex      de,hl
+                ld      (hl),d                  ; the cursor on to the next
+                dec     hl
+                ld      (hl),e
+                call    ArrCellAt
+                pop     de
+                ld      (hl),e
+                inc     hl
+                ld      (hl),d
+                ld      hl,ArrI
+                inc     (hl)
+                ld      a,(WndCount)
+                cp      (hl)
+                jr      nz,ArtLoop
+; The job from the back window, the desktop painted now. A press or a
+; key (EvDispatch) finishes it first; so does a drag, a resize, an
+; icon press or a load under way at the start, in this frame.
+ArrStart:
+                ld      a,(WndCount)
+                dec     a
+                ld      (ArrI),a
+                ld      a,6
+                ld      (ArrJob),a
+                xor     a
+                ld      (WndDirty),a            ; each is touched at its place
+                ld      b,WINTOP
+                ld      c,WINBOTTOM-WINTOP
+                call    RowsAdd
+                call    MarkRows
+                call    DrawDesktopRows
+                xor     a
+                ld      (RowsDesk),a            ; done: the service may compose
+                ld      a,(Dragging)
+                ld      hl,Resizing
+                or      (hl)
+                ld      hl,DskDrag
+                or      (hl)
+                ld      hl,NoteMouse
+                or      (hl)
+                ld      hl,CmdLoadDue
+                or      (hl)
+                ret     z
+; The rest of the job at once, AF and BC kept for EvDispatch.
+ArrFinish:
+                push    af
+                push    bc
+ArfLoop:
+                ld      a,(ArrJob)
+                or      a
+                jr      z,ArfDone
+                call    ArrStep
+                jr      ArfLoop
+ArfDone:
+                pop     bc
+                pop     af
+                ret
+
+; A frame of the job, from WinRedraw. ArrJob 6 and 5: the desktop's
+; frame and its flush's (22 rows, 10.2 ms at 60 Hz). Then for window
+; ArrI: 4 its place, 3 its compose (staying while a wrapped notepad
+; is laid out), 2 its blit, 1 the blit's flush, and on to the next.
+; Measured with the notepad, the Commander, a calendar and ABOUT
+; (fb-tile-four): the longest frame 12.2 ms at 60 Hz, 12.4 at 50.
+ArrStep:
+                ld      hl,ArrJob
+                ld      a,(hl)
+                dec     (hl)
+                cp      5
+                ret     nc
+                dec     a
+                jp      z,ArsNext
+                push    af
+                call    ArrSelect
+                pop     af
+                dec     a
+                jr      z,ArsBlit
+                dec     a
+                jr      z,ArsCompose
+                call    ArrCellAt               ; 4: the place
+                ld      e,(hl)
+                inc     hl
+                ld      d,(hl)
+                ld      a,d
+                or      e
+                jp      z,ArcOne
                 push    de                      ; its cell
                 ld      hl,(WinBufP)
                 push    hl
@@ -138,7 +231,7 @@ ArtCursor:
                 ld      (WinW),de
                 ld      (WinBufP),hl
                 pop     hl
-                jr      ArtNext
+                jr      ArsTouch
 ArtAllocated:
                 call    HeapFree
                 pop     hl
@@ -153,26 +246,79 @@ ArtAllocated:
                 ld      (WinMoved),a
                 call    RszIsCmd                ; its rows follow the tile's
                 call    z,CmdResized            ; height, as a resize's (lf-1949)
-ArtNext:
-                pop     hl                      ; the cursor's high byte
-                ld      d,(hl)
-                dec     hl
-                ld      e,(hl)
-                ex      de,hl
-                ld      bc,4
-                add     hl,bc
-                ex      de,hl
-                ld      (hl),e
-                inc     hl
-                ld      (hl),d
-                ld      hl,ArrI
+ArsTouch:
+                ld      a,(WndCur)
+                jp      WndTouch
+ArsCompose:
+                call    NoteLayService          ; a wrapped notepad's layout,
+                or      a                       ; which composes it too
+                jr      nz,ArsStay
+                ld      a,(WndCur)
+                call    WndSlotBit
+                ld      hl,WndDirty
+                ld      c,a
+                and     (hl)
+                ret     z
+                ld      a,c
+                cpl
+                and     (hl)
+                ld      (hl),a
+                jp      WinDraw
+ArsStay:
+                ld      hl,ArrJob
                 inc     (hl)
-                ld      a,(WndCount)
-                cp      (hl)
-                jr      nz,ArtLoop
-                ld      a,(WndZ)
-                call    WndSelect
-                jp      WndRepaintAll
+                ret
+ArsBlit:
+                ld      a,WINBOTTOM
+                ld      (RowLo),a
+                ld      a,WINTOP
+                ld      (RowHi),a
+                call    RowsLiveText
+                call    MarkRows
+                jp      WinBlit
+ArsNext:
+                ld      hl,ArrI
+                ld      a,(hl)
+                or      a
+                jr      z,ArsDone
+                dec     (hl)
+                ld      a,4
+                ld      (ArrJob),a
+                ret
+ArsDone:
+                call    WrdDone
+                call    WndFlushRec             ; the front's record: it was the
+                ld      a,(WndZ)                ; live one, its select a no-op
+                jp      WndSelect
+
+; HL = an entry of WndZ: Z when its window is a Commander or a picker.
+; HL and BC kept.
+ArrIsCmd:
+                push    bc
+                push    hl
+                ld      a,(hl)
+                call    WndRecAt
+                ld      de,WinApp-WinRec
+                add     hl,de
+                ld      e,(hl)
+                inc     hl
+                ld      d,(hl)
+                ld      hl,AppCommander
+                or      a
+                sbc     hl,de
+                pop     hl
+                pop     bc
+                ret
+
+; HL = ArrI's entry in ArrCells.
+ArrCellAt:
+                ld      a,(ArrI)
+                add     a,a
+                ld      e,a
+                ld      d,0
+                ld      hl,ArrCells
+                add     hl,de
+                ret
 
 ArrSelect:
                 ld      a,(ArrI)
